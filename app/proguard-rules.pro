@@ -1,0 +1,5 @@
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

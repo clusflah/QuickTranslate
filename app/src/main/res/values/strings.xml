@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">极速译 HUD</string>
+    <string name="tile_label">快捷翻译</string>
+    <string name="process_text_label">快捷翻译</string>
+    <string name="a11y_service_label">极速译 · 快捷键与屏幕捕获引擎</string>
+    <string name="a11y_service_desc">提供三大核心能力：\n1. 手机音量键（双击音量减 / 长按音量加 / 双键齐按）与电视遥控器快捷键零副作用呼出悬浮窗或一键翻译；\n2. 极速提取当前页面文字节点及 Android 11+ 无弹窗静默截屏 OCR；\n3. 免悬浮窗权限原生承载 TYPE_ACCESSIBILITY_OVERLAY 悬浮面板与原位贴字气泡。\n所有页面文字仅在您主动触发捕获时读取，绝不后台静默上传。</string>
+    <string name="fgs_special_use_explanation">用于在任意应用上层提供悬浮窗即时翻译与常驻通知栏快捷输入翻译服务。</string>
+</resources>
