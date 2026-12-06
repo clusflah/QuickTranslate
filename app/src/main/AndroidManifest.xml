@@ -87,7 +87,9 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/process_text_label"
+            android:launchMode="singleInstance"
             android:noHistory="true"
+            android:taskAffinity=""
             android:theme="@style/Theme.QuickTranslate.Translucent">
             <intent-filter>
                 <action android:name="android.intent.action.PROCESS_TEXT" />
