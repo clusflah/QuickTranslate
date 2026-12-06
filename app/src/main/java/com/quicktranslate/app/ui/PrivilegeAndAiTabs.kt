@@ -189,7 +189,7 @@ fun PrivilegeHubTabScreen(
                             if (grantingShizuku) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
-                                    color = Color(0xFF031720),
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
@@ -198,7 +198,7 @@ fun PrivilegeHubTabScreen(
                                 text = if (privSnap.shizukuRunning) "⚡ Shizuku 一键全授权" else "打开 Shizuku",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF031720)
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
 
@@ -705,13 +705,13 @@ fun AiAndSettingsTabScreen() {
                                 }
                                 .padding(vertical = 10.dp)
                         ) {
-                            Icon(Icons.Rounded.Save, null, tint = Color(0xFF031720), modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Save, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "保存并启用 AI",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF031720)
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
                     }

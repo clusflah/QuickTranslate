@@ -78,7 +78,7 @@ class NotificationTranslateService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "quick_translate_bar_channel"
+        const val CHANNEL_ID = "quick_translate_bar_v2"
         const val NOTIF_ID = 4101
         const val KEY_REMOTE_TEXT = "key_notification_translate_input"
         const val ACTION_STOP_SERVICE = "com.quicktranslate.app.action.STOP_NOTIF_TRANSLATE"
@@ -93,10 +93,12 @@ class NotificationTranslateService : Service() {
             NotificationManagerCompat.from(context).createNotificationChannel(
                 NotificationChannelCompat.Builder(
                     CHANNEL_ID,
-                    NotificationManagerCompat.IMPORTANCE_LOW
+                    NotificationManagerCompat.IMPORTANCE_DEFAULT
                 )
                     .setName("通知栏快捷输入翻译")
-                    .setDescription("常驻通知栏，支持不切应用直接打字输入翻译与呼出悬浮窗")
+                    .setDescription("常驻通知栏，无声不打扰且保持展开，点击「输入翻译」即可原地打字秒译")
+                    .setSound(null, null)
+                    .setVibrationEnabled(false)
                     .setShowBadge(false)
                     .build()
             )
@@ -241,7 +243,7 @@ class NotificationTranslateService : Service() {
                 .setOngoing(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setContentTitle(title)
                 .setContentText(collapsedText)

@@ -790,13 +790,21 @@ object TranslateOverlayHost {
         var targetLang by remember { mutableStateOf(store.targetLang) }
         var engineType by remember { mutableStateOf(store.engineType) }
 
-        HudGlassCard(
-            cornerRadius = 18.dp,
-            highlighted = true,
-            elevated = true,
-            alphaOverride = overlayAlpha,
-            modifier = Modifier.fillMaxWidth()
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Transparent,
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 2.dp)
         ) {
+            HudGlassCard(
+                cornerRadius = 18.dp,
+                highlighted = true,
+                elevated = true,
+                alphaOverride = if (ext.isDark) overlayAlpha else 0.98f,
+                modifier = Modifier.fillMaxWidth()
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -975,6 +983,7 @@ object TranslateOverlayHost {
                     HudWorkTab.INPUT -> InputTabBody()
                 }
             }
+            }
         }
     }
 
@@ -998,14 +1007,16 @@ object TranslateOverlayHost {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) Color(0xFF031720) else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (selected) Color(0xFF031720) else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -1042,29 +1053,33 @@ object TranslateOverlayHost {
                     if (capturing) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
-                            color = Color(0xFF031720),
+                            color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "正在识别翻译...",
+                            text = "识别中...",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF031720)
+                            maxLines = 1,
+                            softWrap = false,
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = Color(0xFF031720),
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "一键捕获当前页",
+                            text = "一键捕获",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF031720)
+                            maxLines = 1,
+                            softWrap = false,
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -1155,13 +1170,16 @@ object TranslateOverlayHost {
             } else if (page != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "${if (page.usedOcr) "截屏OCR" else "无障碍节点"} · 共 ${page.blocks.size} 段 · ${page.providerName} (${page.elapsedMs}ms)",
+                        text = "${if (page.usedOcr) "截屏OCR" else "无障碍节点"} · ${page.blocks.size}段 · ${page.providerName} (${page.elapsedMs}ms)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1183,6 +1201,8 @@ object TranslateOverlayHost {
                             text = "复制全部",
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.accentCyan,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1333,14 +1353,14 @@ object TranslateOverlayHost {
                     if (inputTranslating) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
-                            color = Color(0xFF031720),
+                            color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.SwapHoriz,
                             contentDescription = null,
-                            tint = Color(0xFF031720),
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -1348,7 +1368,7 @@ object TranslateOverlayHost {
                         text = if (inputTranslating) "翻译中..." else "立即翻译",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF031720)
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
                 }
             }
@@ -1451,24 +1471,50 @@ object TranslateOverlayHost {
                     }
                 }
         ) {
-            // 1. Render every translated block directly over its exact original screen Rect!
-            val bubbleAlpha = if (peekOriginal) 0.08f else 0.94f
-            for (blk in result.blocks) {
+            // 1. Render translated blocks cleanly over their exact screen Rects:
+            //    - Skip unchanged identity blocks (e.g. Wi-Fi SSIDs, model numbers) unless all are unchanged
+            //    - Match full original height with vertical centering so zero original text peeks underneath
+            //    - Prevent horizontal collisions when two items sit on the same row (e.g. left label + right status)
+            val bubbleAlpha = if (peekOriginal) 0.08f else 0.96f
+            val displayBlocks = result.blocks
+                .filter { !it.translated.trim().equals(it.original.trim(), ignoreCase = true) }
+                .ifEmpty { result.blocks }
+            val screenW = ctx.resources.displayMetrics.widthPixels
+
+            for (blk in displayBlocks) {
                 val localLeftPx = (blk.bounds.left - rootScreenX).coerceAtLeast(2)
                 val localTopPx = (blk.bounds.top - rootScreenY).coerceAtLeast(2)
-                val minWidthDp = with(density) { blk.bounds.width().toDp().coerceAtLeast(42.dp) }
-                val maxWidthDp = with(density) {
-                    (ctx.resources.displayMetrics.widthPixels - localLeftPx - 8).coerceAtLeast(90).toDp()
+
+                // Detect nearest sibling block on the same horizontal row to the right
+                val rightNeighborLeftPx = displayBlocks
+                    .filter { other ->
+                        other.id != blk.id &&
+                            other.bounds.left >= blk.bounds.left + 24 &&
+                            minOf(other.bounds.bottom, blk.bounds.bottom) - maxOf(other.bounds.top, blk.bounds.top) > 8
+                    }
+                    .minOfOrNull { it.bounds.left - rootScreenX }
+
+                val availableWidthPx = if (rightNeighborLeftPx != null) {
+                    (rightNeighborLeftPx - localLeftPx - 6).coerceAtLeast(64)
+                } else {
+                    (screenW - localLeftPx - 10).coerceAtLeast(90)
                 }
+
+                val minWidthDp = with(density) {
+                    blk.bounds.width().coerceAtMost(availableWidthPx).toDp().coerceAtLeast(36.dp)
+                }
+                val maxWidthDp = with(density) { availableWidthPx.toDp().coerceAtLeast(minWidthDp) }
+                val minHeightDp = with(density) { blk.bounds.height().toDp().coerceIn(22.dp, 80.dp) }
+
                 val rawHeightPx = blk.bounds.height()
                 val adaptiveFontSp = when {
-                    rawHeightPx < 34 -> 11.sp
-                    rawHeightPx < 54 -> 12.5.sp
-                    else -> 13.5.sp
+                    rawHeightPx < 42 -> 11.5.sp
+                    rawHeightPx < 64 -> 13.sp
+                    else -> 14.sp
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(7.dp),
                     color = Color(0xFF0B1220).copy(alpha = bubbleAlpha),
                     border = BorderStroke(
                         width = 0.8.dp,
@@ -1478,17 +1524,24 @@ object TranslateOverlayHost {
                     modifier = Modifier
                         .offset { IntOffset(localLeftPx, localTopPx) }
                         .widthIn(min = minWidthDp, max = maxWidthDp)
+                        .heightIn(min = minHeightDp)
                         .graphicsLayer { alpha = bubbleAlpha }
                         .clickable { onSelectBlock(blk) }
                 ) {
-                    Text(
-                        text = blk.translated,
-                        color = Color(0xFFF1F5F9),
-                        fontSize = adaptiveFontSp,
-                        lineHeight = adaptiveFontSp * 1.22f,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = blk.translated,
+                            color = Color(0xFFF1F5F9),
+                            fontSize = adaptiveFontSp,
+                            lineHeight = adaptiveFontSp * 1.2f,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = if (rightNeighborLeftPx != null) 1 else 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -1588,14 +1641,14 @@ object TranslateOverlayHost {
                         Icon(
                             imageVector = Icons.Rounded.Visibility,
                             contentDescription = null,
-                            tint = if (peekOriginal) Color(0xFF031720) else ext.accentCyan,
+                            tint = if (peekOriginal) MaterialTheme.colorScheme.onPrimary else ext.accentCyan,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "按住看原文",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (peekOriginal) Color(0xFF031720) else MaterialTheme.colorScheme.onSurface
+                            color = if (peekOriginal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     }
 

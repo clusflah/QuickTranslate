@@ -433,7 +433,7 @@ class TranslateAccessibilityService : AccessibilityService() {
         private const val VOLUME_CHORD_SIMULTANEOUS_MS = 500L
         private const val VOLUME_CHORD_ROCKER_MS = 420L
         private const val VOLUME_CHORD_COOLDOWN_MS = 550L
-        private const val VOLUME_DOUBLE_TAP_DELAY_MS = 270L
+        private const val VOLUME_DOUBLE_TAP_DELAY_MS = 320L
         private const val VOLUME_HOLD_START_MS = 320L
         private const val VOLUME_HOLD_REPEAT_MS = 95L
         private const val DOUBLE_TAP_WINDOW_MS = 420L
@@ -454,7 +454,7 @@ class TranslateAccessibilityService : AccessibilityService() {
         private var cachedPhoneVolumeEnabled = true
 
         @Volatile
-        private var cachedPhoneVolumeMode = "vol_down_double"
+        private var cachedPhoneVolumeMode = "vol_up_long"
 
         @Volatile
         private var cachedTvShortcutEnabled = true

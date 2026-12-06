@@ -66,12 +66,13 @@ object OcrExtractor {
             }
 
             var visionText = primaryRecognizer.process(image).awaitTask()
-            var blocks = parseVisionTextToBlocks(visionText, bitmap.width, bitmap.height)
+            val statusBarSkipPx = computeStatusBarSkipPx(service, bitmap.height)
+            var blocks = parseVisionTextToBlocks(visionText, bitmap.width, bitmap.height, statusBarSkipPx)
 
             // If auto-detect yielded nothing with Chinese+Latin, try Japanese recognizer before giving up
             if (blocks.isEmpty() && sourceLang.equals("auto", ignoreCase = true)) {
                 visionText = japaneseRecognizer.process(image).awaitTask()
-                blocks = parseVisionTextToBlocks(visionText, bitmap.width, bitmap.height)
+                blocks = parseVisionTextToBlocks(visionText, bitmap.width, bitmap.height, statusBarSkipPx)
             }
             blocks
         } finally {
@@ -124,12 +125,19 @@ object OcrExtractor {
             )
         }
 
+    private fun computeStatusBarSkipPx(service: AccessibilityService, imgHeight: Int): Int {
+        val resId = service.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val sysBarPx = if (resId > 0) service.resources.getDimensionPixelSize(resId) else 0
+        val minRatioPx = (imgHeight * 0.048f).toInt()
+        return maxOf(sysBarPx + 14, minRatioPx)
+    }
+
     private fun parseVisionTextToBlocks(
         visionText: Text,
         imgWidth: Int,
         imgHeight: Int,
+        statusBarSkipPx: Int,
     ): List<CapturedTextBlock> {
-        val statusBarSkipPx = (imgHeight * 0.032f).toInt()
         val rawSegments = ArrayList<Pair<String, Rect>>()
 
         for (block in visionText.textBlocks) {

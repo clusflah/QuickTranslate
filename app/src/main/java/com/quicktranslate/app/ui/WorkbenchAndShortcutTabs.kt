@@ -225,7 +225,7 @@ fun WorkbenchTabScreen(
                             Icon(
                                 imageVector = Icons.Rounded.PictureInPictureAlt,
                                 contentDescription = null,
-                                tint = Color(0xFF031720),
+                                tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(Modifier.width(6.dp))
@@ -233,7 +233,7 @@ fun WorkbenchTabScreen(
                                 text = "弹出翻译悬浮窗",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF031720)
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
 
@@ -456,17 +456,17 @@ fun WorkbenchTabScreen(
                             if (translating) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
-                                    color = Color(0xFF031720),
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(15.dp)
                                 )
                             } else {
-                                Icon(Icons.Rounded.Translate, null, tint = Color(0xFF031720), modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Translate, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
                             }
                             Text(
                                 text = if (translating) "翻译中..." else "立即翻译",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF031720)
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
                     }
@@ -474,15 +474,16 @@ fun WorkbenchTabScreen(
                     // Smart Chinese<->English Toggle
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 2.dp)
                     ) {
                         Text(
-                            text = "中文自动互译英文（源语言设为“自动”且目标为中文时）",
+                            text = "中文自动互译英文（源语言为“自动”且目标为中文时）",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
                         )
                         HudSwitch(
                             checked = smartSwap,
@@ -715,8 +716,8 @@ fun ShortcutsAndCaptureTabScreen() {
                 )
 
                 val phoneModes = listOf(
-                    "vol_down_double" to "双击「音量减」(推荐 · 不降音量)",
-                    "vol_up_long" to "长按「音量加」(不升音量 · 短按正常+1格)",
+                    "vol_up_long" to "长按「音量加」(推荐 · 不升音量，与 Clash 双击音量减不冲突)",
+                    "vol_down_double" to "双击「音量减」(不降音量 · 若 Clash 已占用请改用上方)",
                     "vol_chord" to "同时按下「音量加 + 音量减」",
                 )
                 for ((idx, pair) in phoneModes.withIndex()) {
