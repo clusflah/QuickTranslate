@@ -83,6 +83,12 @@ class NotificationTranslateReceiver : BroadcastReceiver() {
                 }
             }
 
+            ACTION_CLEAR_RESULT -> {
+                store.lastNotificationOriginal = ""
+                store.lastNotificationTranslated = ""
+                NotificationTranslateService.refreshPostedNotification(context)
+            }
+
             ACTION_CYCLE_TARGET_LANG -> {
                 val order = listOf("zh-CN", "en", "ja", "ko")
                 val idx = order.indexOfFirst { it.equals(store.targetLang, ignoreCase = true) }
@@ -112,6 +118,7 @@ class NotificationTranslateReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_INLINE_TRANSLATE = "com.quicktranslate.app.notif.INLINE_TRANSLATE"
         const val ACTION_COPY_TRANSLATED = "com.quicktranslate.app.notif.COPY_TRANSLATED"
+        const val ACTION_CLEAR_RESULT = "com.quicktranslate.app.notif.CLEAR_RESULT"
         const val ACTION_CYCLE_TARGET_LANG = "com.quicktranslate.app.notif.CYCLE_LANG"
         const val ACTION_TOGGLE_HUD = "com.quicktranslate.app.notif.TOGGLE_HUD"
     }

@@ -178,22 +178,24 @@ class NotificationTranslateService : Service() {
 
             val inlineAction = NotificationCompat.Action.Builder(
                 R.drawable.ic_stat_translate,
-                "输入翻译",
+                "输入",
                 replyPi
             )
                 .addRemoteInput(remoteInput)
                 .setAllowGeneratedReplies(false)
                 .build()
 
-            // Action 2: Copy Last Translation (if available) OR Cycle Target Language
             val immutableBroadcastFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val hasContentToClear = lastTrans.isNotBlank() || !errorText.isNullOrBlank()
+
+            // Action 2: Copy when translation exists; Cycle Target Lang when idle
             val secondAction = if (lastTrans.isNotBlank()) {
                 val copyIntent = Intent(context, NotificationTranslateReceiver::class.java).apply {
                     action = NotificationTranslateReceiver.ACTION_COPY_TRANSLATED
                     setPackage(context.packageName)
                 }
                 val copyPi = PendingIntent.getBroadcast(context, 602, copyIntent, immutableBroadcastFlags)
-                NotificationCompat.Action.Builder(0, "复制译文", copyPi).build()
+                NotificationCompat.Action.Builder(0, "复制", copyPi).build()
             } else {
                 val cycleLangIntent = Intent(context, NotificationTranslateReceiver::class.java).apply {
                     action = NotificationTranslateReceiver.ACTION_CYCLE_TARGET_LANG
@@ -203,13 +205,22 @@ class NotificationTranslateService : Service() {
                 NotificationCompat.Action.Builder(0, "目标:$targetShort", cyclePi).build()
             }
 
-            // Action 3: Summon Floating HUD / Page Capture
-            val hudIntent = Intent(context, NotificationTranslateReceiver::class.java).apply {
-                action = NotificationTranslateReceiver.ACTION_TOGGLE_HUD
-                setPackage(context.packageName)
+            // Action 3: Clear when translation/error exists; Summon Floating HUD when idle (AOSP max 3 actions)
+            val thirdAction = if (hasContentToClear) {
+                val clearIntent = Intent(context, NotificationTranslateReceiver::class.java).apply {
+                    action = NotificationTranslateReceiver.ACTION_CLEAR_RESULT
+                    setPackage(context.packageName)
+                }
+                val clearPi = PendingIntent.getBroadcast(context, 605, clearIntent, immutableBroadcastFlags)
+                NotificationCompat.Action.Builder(0, "清空", clearPi).build()
+            } else {
+                val hudIntent = Intent(context, NotificationTranslateReceiver::class.java).apply {
+                    action = NotificationTranslateReceiver.ACTION_TOGGLE_HUD
+                    setPackage(context.packageName)
+                }
+                val hudPi = PendingIntent.getBroadcast(context, 604, hudIntent, immutableBroadcastFlags)
+                NotificationCompat.Action.Builder(0, "悬浮窗", hudPi).build()
             }
-            val hudPi = PendingIntent.getBroadcast(context, 604, hudIntent, immutableBroadcastFlags)
-            val hudAction = NotificationCompat.Action.Builder(0, "悬浮窗", hudPi).build()
 
             val title: String
             val collapsedText: String
@@ -224,16 +235,16 @@ class NotificationTranslateService : Service() {
                 !errorText.isNullOrBlank() -> {
                     title = "翻译失败"
                     collapsedText = errorText
-                    expandedBigText = "错误：$errorText\n请检查网络连接或点击「输入翻译」重试。"
+                    expandedBigText = "错误：$errorText\n请检查网络连接或点击「输入」重试。"
                 }
                 lastTrans.isNotBlank() -> {
                     title = "译：${lastTrans.replace('\n', ' ').take(48)}"
                     collapsedText = "原：${lastOrig.replace('\n', ' ').take(48)}"
-                    expandedBigText = "译文：$lastTrans\n──────────\n原文：$lastOrig"
+                    expandedBigText = "译文：$lastTrans\n原文：$lastOrig"
                 }
                 else -> {
                     title = "极速译 · 通知栏随时输入翻译 (目标: $targetShort)"
-                    collapsedText = "点击下方「输入翻译」直接在通知栏打字秒译，或点「悬浮窗」捕获屏幕"
+                    collapsedText = "点击下方「输入」直接在通知栏打字秒译，或点「悬浮窗」捕获屏幕"
                     expandedBigText = collapsedText
                 }
             }
@@ -251,7 +262,7 @@ class NotificationTranslateService : Service() {
                 .setContentIntent(openAppPi)
                 .addAction(inlineAction)
                 .addAction(secondAction)
-                .addAction(hudAction)
+                .addAction(thirdAction)
                 .build()
         }
     }
