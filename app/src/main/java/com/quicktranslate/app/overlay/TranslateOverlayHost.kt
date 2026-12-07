@@ -94,9 +94,12 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1450,6 +1453,7 @@ object TranslateOverlayHost {
         val ctx = LocalContext.current
         val ext = LocalHudColors.current
         val density = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
 
         var rootScreenX by remember { mutableIntStateOf(0) }
         var rootScreenY by remember { mutableIntStateOf(0) }
@@ -1472,14 +1476,16 @@ object TranslateOverlayHost {
                 }
         ) {
             // 1. Render translated blocks cleanly over their exact screen Rects:
-            //    - Skip unchanged identity blocks (e.g. Wi-Fi SSIDs, model numbers) unless all are unchanged
-            //    - Match full original height with vertical centering so zero original text peeks underneath
-            //    - Prevent horizontal collisions when two items sit on the same row (e.g. left label + right status)
+            //    - Follow original text size (Android 11+ extraRenderingInfo.textSizeInPx / OCR line height)
+            //    - Dynamically shrink font via TextMeasurer to fit available width & height without squeezing/truncating
+            //    - Respect both right-hand and below neighbor boundaries so adjacent bubbles never collide
             val bubbleAlpha = if (peekOriginal) 0.08f else 0.96f
             val displayBlocks = result.blocks
                 .filter { !it.translated.trim().equals(it.original.trim(), ignoreCase = true) }
                 .ifEmpty { result.blocks }
             val screenW = ctx.resources.displayMetrics.widthPixels
+            val screenH = ctx.resources.displayMetrics.heightPixels
+            val scaledDensity = (density.density * density.fontScale).coerceAtLeast(1f)
 
             for (blk in displayBlocks) {
                 val localLeftPx = (blk.bounds.left - rootScreenX).coerceAtLeast(2)
@@ -1489,29 +1495,116 @@ object TranslateOverlayHost {
                 val rightNeighborLeftPx = displayBlocks
                     .filter { other ->
                         other.id != blk.id &&
-                            other.bounds.left >= blk.bounds.left + 24 &&
+                            other.bounds.left >= blk.bounds.left + 20 &&
                             minOf(other.bounds.bottom, blk.bounds.bottom) - maxOf(other.bounds.top, blk.bounds.top) > 8
                     }
                     .minOfOrNull { it.bounds.left - rootScreenX }
 
+                // Detect nearest block directly underneath to cap vertical growth and prevent row collisions
+                val belowNeighborTopPx = displayBlocks
+                    .filter { other ->
+                        other.id != blk.id &&
+                            other.bounds.top >= blk.bounds.bottom - 4 &&
+                            minOf(other.bounds.right, blk.bounds.right + 32) - maxOf(other.bounds.left, blk.bounds.left - 32) > 12
+                    }
+                    .minOfOrNull { it.bounds.top - rootScreenY }
+
                 val availableWidthPx = if (rightNeighborLeftPx != null) {
-                    (rightNeighborLeftPx - localLeftPx - 6).coerceAtLeast(64)
+                    (rightNeighborLeftPx - localLeftPx - 6).coerceAtLeast(56)
                 } else {
                     (screenW - localLeftPx - 10).coerceAtLeast(90)
                 }
 
+                // Prefer fitting inside the original text box width when spacious; allow expanding into free margin if needed
+                val preferredFitWidthPx = if (rightNeighborLeftPx != null) {
+                    availableWidthPx
+                } else {
+                    maxOf(blk.bounds.width(), (blk.bounds.width() * 1.18f).roundToInt())
+                        .coerceAtMost(availableWidthPx)
+                }
+
+                val rawOrigTextPx = if (blk.originalTextSizePx > 4f) {
+                    blk.originalTextSizePx
+                } else {
+                    blk.bounds.height().toFloat() * 0.62f
+                }
+                val baseFontSp = (rawOrigTextPx / scaledDensity).coerceIn(9.5f, 28f)
+
+                val maxBubbleHeightPx = if (belowNeighborTopPx != null) {
+                    (belowNeighborTopPx - localTopPx - 4).coerceAtLeast(blk.bounds.height())
+                } else {
+                    minOf(
+                        screenH - localTopPx - 8,
+                        maxOf((blk.bounds.height() * 1.45f).roundToInt(), (rawOrigTextPx * 2.8f).roundToInt())
+                    ).coerceAtLeast(blk.bounds.height())
+                }
+
+                val allowMultiLine = maxBubbleHeightPx >= (rawOrigTextPx * 1.95f) ||
+                    blk.bounds.height() >= (rawOrigTextPx * 1.95f)
+                val maxLinesForFit = if (allowMultiLine) 4 else 1
+
+                val fittedSp = remember(
+                    blk.id,
+                    blk.translated,
+                    preferredFitWidthPx,
+                    availableWidthPx,
+                    maxBubbleHeightPx,
+                    baseFontSp,
+                    maxLinesForFit,
+                ) {
+                    val minSp = 8.0f
+                    fun fitsAt(candidateSp: Float, boxW: Int): Boolean {
+                        val hPadPx = with(density) { (if (candidateSp < 11f) 3.5.dp else 6.dp).roundToPx() }
+                        val vPadPx = with(density) { (if (candidateSp < 11f) 1.5.dp else 2.5.dp).roundToPx() }
+                        val innerW = (boxW - hPadPx * 2).coerceAtLeast(24)
+                        val innerH = (maxBubbleHeightPx - vPadPx * 2).coerceAtLeast(16)
+                        val measured = textMeasurer.measure(
+                            text = blk.translated,
+                            style = TextStyle(
+                                fontSize = candidateSp.sp,
+                                lineHeight = (candidateSp * 1.16f).sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = maxLinesForFit,
+                            overflow = TextOverflow.Clip,
+                            constraints = Constraints(maxWidth = innerW, maxHeight = innerH),
+                        )
+                        return !measured.hasVisualOverflow &&
+                            !measured.didOverflowHeight &&
+                            !measured.didOverflowWidth &&
+                            measured.size.height <= innerH
+                    }
+
+                    // 1. Keep exact original font size if it fits comfortably inside preferred width
+                    if (fitsAt(baseFontSp, preferredFitWidthPx)) {
+                        baseFontSp
+                    } else if (preferredFitWidthPx < availableWidthPx && fitsAt(baseFontSp, availableWidthPx)) {
+                        // 2. Keep original font size by borrowing free horizontal margin when no right neighbor exists
+                        baseFontSp
+                    } else {
+                        // 3. Smooth binary search down to minSp so full text fits without squeezing or truncation
+                        var lo = minSp
+                        var hi = baseFontSp
+                        repeat(7) {
+                            val mid = (lo + hi) * 0.5f
+                            if (fitsAt(mid, availableWidthPx)) {
+                                lo = mid
+                            } else {
+                                hi = mid
+                            }
+                        }
+                        lo
+                    }
+                }
+
+                val padHDp = if (fittedSp < 11f) 3.5.dp else 6.dp
+                val padVDp = if (fittedSp < 11f) 1.5.dp else 2.5.dp
                 val minWidthDp = with(density) {
-                    blk.bounds.width().coerceAtMost(availableWidthPx).toDp().coerceAtLeast(36.dp)
+                    blk.bounds.width().coerceAtMost(availableWidthPx).toDp().coerceAtLeast(32.dp)
                 }
                 val maxWidthDp = with(density) { availableWidthPx.toDp().coerceAtLeast(minWidthDp) }
-                val minHeightDp = with(density) { blk.bounds.height().toDp().coerceIn(22.dp, 80.dp) }
-
-                val rawHeightPx = blk.bounds.height()
-                val adaptiveFontSp = when {
-                    rawHeightPx < 42 -> 11.5.sp
-                    rawHeightPx < 64 -> 13.sp
-                    else -> 14.sp
-                }
+                val minHeightDp = with(density) { blk.bounds.height().toDp().coerceIn(20.dp, 120.dp) }
+                val maxHeightDp = with(density) { maxBubbleHeightPx.toDp().coerceAtLeast(minHeightDp) }
 
                 Surface(
                     shape = RoundedCornerShape(7.dp),
@@ -1524,21 +1617,21 @@ object TranslateOverlayHost {
                     modifier = Modifier
                         .offset { IntOffset(localLeftPx, localTopPx) }
                         .widthIn(min = minWidthDp, max = maxWidthDp)
-                        .heightIn(min = minHeightDp)
+                        .heightIn(min = minHeightDp, max = maxHeightDp)
                         .graphicsLayer { alpha = bubbleAlpha }
                         .clickable { onSelectBlock(blk) }
                 ) {
                     Box(
                         contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = padHDp, vertical = padVDp)
                     ) {
                         Text(
                             text = blk.translated,
                             color = Color(0xFFF1F5F9),
-                            fontSize = adaptiveFontSp,
-                            lineHeight = adaptiveFontSp * 1.2f,
+                            fontSize = fittedSp.sp,
+                            lineHeight = (fittedSp * 1.16f).sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = if (rightNeighborLeftPx != null) 1 else 3,
+                            maxLines = maxLinesForFit,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

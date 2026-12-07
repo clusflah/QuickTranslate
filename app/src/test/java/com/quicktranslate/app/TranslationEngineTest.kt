@@ -105,4 +105,17 @@ class TranslationEngineTest {
         assertTrue(AccessibilityNodeExtractor.isMeaningfulTranslatableText("Download Update"))
         assertTrue(AccessibilityNodeExtractor.isMeaningfulTranslatableText("設定"))
     }
+
+    @Test
+    fun nodeExtractor_estimatesLargerFontForHeadingsThanSubtitles() {
+        val headingPx = AccessibilityNodeExtractor.estimateTextSizePx("设置", boxWidthPx = 220, boxHeightPx = 120)
+        val itemPx = AccessibilityNodeExtractor.estimateTextSizePx("飞行模式", boxWidthPx = 300, boxHeightPx = 64)
+        val multiLinePx = AccessibilityNodeExtractor.estimateTextSizePx(
+            "这是一段包含多行文字的长说明段落，用来测试多行框体的单行字号估算是否合理",
+            boxWidthPx = 420,
+            boxHeightPx = 160,
+        )
+        assertTrue("Heading ($headingPx) should be larger than list item ($itemPx)", headingPx > itemPx)
+        assertTrue("Multi-line paragraph ($multiLinePx) should not inflate to full box height", multiLinePx < 70f)
+    }
 }

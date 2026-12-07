@@ -112,6 +112,7 @@ data class CapturedTextBlock(
     val text: String,
     val bounds: Rect,
     val fromOcr: Boolean = false,
+    val originalTextSizePx: Float = 0f,
 )
 
 data class TranslatedBlock(
@@ -120,6 +121,7 @@ data class TranslatedBlock(
     val translated: String,
     val bounds: Rect,
     val fromOcr: Boolean = false,
+    val originalTextSizePx: Float = 0f,
 )
 
 data class TranslationResult(

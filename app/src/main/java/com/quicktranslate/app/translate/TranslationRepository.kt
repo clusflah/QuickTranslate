@@ -150,6 +150,7 @@ object TranslationRepository {
                 translated = translatedMap[b.id] ?: b.text,
                 bounds = b.bounds,
                 fromOcr = b.fromOcr,
+                originalTextSizePx = b.originalTextSizePx,
             )
         }
 

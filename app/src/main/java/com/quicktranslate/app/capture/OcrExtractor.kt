@@ -132,13 +132,19 @@ object OcrExtractor {
         return maxOf(sysBarPx + 14, minRatioPx)
     }
 
+    private data class RawOcrSegment(
+        val text: String,
+        val bounds: Rect,
+        val avgLineHeightPx: Int,
+    )
+
     private fun parseVisionTextToBlocks(
         visionText: Text,
         imgWidth: Int,
         imgHeight: Int,
         statusBarSkipPx: Int,
     ): List<CapturedTextBlock> {
-        val rawSegments = ArrayList<Pair<String, Rect>>()
+        val rawSegments = ArrayList<RawOcrSegment>()
 
         for (block in visionText.textBlocks) {
             val lines = block.lines
@@ -165,35 +171,37 @@ object OcrExtractor {
                 } else {
                     val vGap = box.top - prevBottom
                     if (vGap > (avgLineH * 1.65f)) {
-                        flushSegment(curText.toString(), curRect, rawSegments)
+                        flushSegment(curText.toString(), curRect, avgLineH, rawSegments)
                         curText = StringBuilder(lineTxt)
                         curRect = Rect(box)
+                        avgLineH = h
                     } else {
                         val joinWithSpace = curText.lastOrNull()?.let { it.code < 128 } == true &&
                             lineTxt.firstOrNull()?.let { it.code < 128 } == true
                         if (joinWithSpace) curText.append(' ')
                         curText.append(lineTxt)
                         curRect.union(box)
+                        avgLineH = (avgLineH + h) / 2
                     }
                     prevBottom = box.bottom
-                    avgLineH = (avgLineH + h) / 2
                 }
             }
             if (curRect != null && curText.isNotEmpty()) {
-                flushSegment(curText.toString(), curRect, rawSegments)
+                flushSegment(curText.toString(), curRect, avgLineH, rawSegments)
             }
         }
 
         val sorted = rawSegments
-            .sortedWith(compareBy<Pair<String, Rect>> { it.second.top / 32 }.thenBy { it.second.left })
+            .sortedWith(compareBy<RawOcrSegment> { it.bounds.top / 32 }.thenBy { it.bounds.left })
             .take(42)
 
-        return sorted.mapIndexed { idx, (txt, rect) ->
+        return sorted.mapIndexed { idx, seg ->
             CapturedTextBlock(
                 id = idx,
-                text = txt,
-                bounds = rect,
+                text = seg.text,
+                bounds = seg.bounds,
                 fromOcr = true,
+                originalTextSizePx = seg.avgLineHeightPx * 0.78f,
             )
         }
     }
@@ -201,13 +209,14 @@ object OcrExtractor {
     private fun flushSegment(
         text: String,
         rect: Rect,
-        out: MutableList<Pair<String, Rect>>,
+        avgLineH: Int,
+        out: MutableList<RawOcrSegment>,
     ) {
         val cleaned = text.replace(Regex("\\s+"), " ").trim()
         if (AccessibilityNodeExtractor.isMeaningfulTranslatableText(cleaned) &&
             rect.width() >= 14 && rect.height() >= 12
         ) {
-            out.add(cleaned to Rect(rect))
+            out.add(RawOcrSegment(cleaned, Rect(rect), avgLineH))
         }
     }
 
