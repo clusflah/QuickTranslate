@@ -1,6 +1,8 @@
 package com.quicktranslate.app.notification
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -8,11 +10,11 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
+import androidx.core.content.getSystemService
 import com.quicktranslate.app.MainActivity
 import com.quicktranslate.app.R
 import com.quicktranslate.app.data.AppStore
@@ -78,7 +80,7 @@ class NotificationTranslateService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "quick_translate_bar_v2"
+        const val CHANNEL_ID = "quick_translate_bar_v3"
         const val NOTIF_ID = 4101
         const val KEY_REMOTE_TEXT = "key_notification_translate_input"
         const val ACTION_STOP_SERVICE = "com.quicktranslate.app.action.STOP_NOTIF_TRANSLATE"
@@ -90,18 +92,23 @@ class NotificationTranslateService : Service() {
             private set
 
         fun ensureChannel(context: Context) {
-            NotificationManagerCompat.from(context).createNotificationChannel(
-                NotificationChannelCompat.Builder(
-                    CHANNEL_ID,
-                    NotificationManagerCompat.IMPORTANCE_DEFAULT
-                )
-                    .setName("通知栏快捷输入翻译")
-                    .setDescription("常驻通知栏，无声不打扰且保持展开，点击「输入翻译」即可原地打字秒译")
-                    .setSound(null, null)
-                    .setVibrationEnabled(false)
-                    .setShowBadge(false)
-                    .build()
-            )
+            val nm = context.getSystemService<NotificationManager>() ?: return
+            // Remove older channels so the new VISIBILITY_SECRET lock-screen rule takes effect immediately on upgrade
+            runCatching { nm.deleteNotificationChannel("quick_translate_bar_channel") }
+            runCatching { nm.deleteNotificationChannel("quick_translate_bar_v2") }
+
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "通知栏快捷输入翻译",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "常驻通知栏，无声不打扰、锁屏隐藏，解锁后下拉点击「输入」即可原地打字秒译"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            }
+            nm.createNotificationChannel(channel)
         }
 
         fun startOrUpdate(
@@ -256,6 +263,7 @@ class NotificationTranslateService : Service() {
                 .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .setContentTitle(title)
                 .setContentText(collapsedText)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(expandedBigText))

@@ -1,5 +1,8 @@
 package com.quicktranslate.app.overlay
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -8,10 +11,9 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.getSystemService
 import com.quicktranslate.app.R
 
 /**
@@ -70,12 +72,19 @@ class TranslateOverlayService : Service() {
     }
 
     private fun createChannel() {
-        NotificationManagerCompat.from(this).createNotificationChannel(
-            NotificationChannelCompat.Builder(
-                CHANNEL_ID,
-                NotificationManagerCompat.IMPORTANCE_MIN
-            ).setName("悬浮窗翻译服务").build()
-        )
+        val nm = getSystemService<NotificationManager>() ?: return
+        runCatching { nm.deleteNotificationChannel("quick_translate_overlay_fgs") }
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "悬浮窗翻译服务",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
+        }
+        nm.createNotificationChannel(channel)
     }
 
     private fun startOverlayForeground() {
@@ -93,6 +102,7 @@ class TranslateOverlayService : Service() {
             .setSilent(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentTitle("极速译悬浮窗运行中")
             .setContentText("点击折叠或关闭悬浮窗")
             .setContentIntent(miniPi)
@@ -115,7 +125,7 @@ class TranslateOverlayService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "quick_translate_overlay_fgs"
+        private const val CHANNEL_ID = "quick_translate_overlay_fgs_v2"
         private const val NOTIF_ID = 4102
         const val ACTION_CLOSE = "com.quicktranslate.app.action.OVERLAY_CLOSE"
         const val ACTION_TOGGLE_MINI = "com.quicktranslate.app.action.OVERLAY_MINI"
