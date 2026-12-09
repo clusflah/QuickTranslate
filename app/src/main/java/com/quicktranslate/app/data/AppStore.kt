@@ -110,9 +110,12 @@ class AppStore private constructor(context: Context) {
             bump()
         }
 
-    /** "vol_up_long" (default, no conflict with Clash vol_down_double) | "vol_down_double" | "vol_chord" */
+    /** "vol_up_long" (default, no conflict with Clash vol_down_double) | "vol_down_long" | "vol_chord" */
     var phoneVolumeTriggerMode: String
-        get() = prefs.getString("phone_vol_trigger_mode", "vol_up_long") ?: "vol_up_long"
+        get() {
+            val raw = prefs.getString("phone_vol_trigger_mode", "vol_up_long") ?: "vol_up_long"
+            return if (raw == "vol_down_double") "vol_down_long" else raw
+        }
         set(value) {
             prefs.edit().putString("phone_vol_trigger_mode", value).apply()
             bump()

@@ -716,8 +716,8 @@ fun ShortcutsAndCaptureTabScreen() {
                 )
 
                 val phoneModes = listOf(
-                    "vol_up_long" to "长按「音量加」(推荐 · 不升音量，与 Clash 双击音量减不冲突)",
-                    "vol_down_double" to "双击「音量减」(不降音量 · 若 Clash 已占用请改用上方)",
+                    "vol_up_long" to "长按「音量加」(推荐 · 不升音量，短按正常+1格)",
+                    "vol_down_long" to "长按「音量减」(不降音量 · 短按正常-1格)",
                     "vol_chord" to "同时按下「音量加 + 音量减」",
                 )
                 for ((idx, pair) in phoneModes.withIndex()) {

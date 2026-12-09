@@ -20,7 +20,7 @@ import kotlin.math.abs
 
 /**
  * Accessibility Engine modeled after cmfa-tv's CmfaAccessibilityService:
- * 1. Phone Volume Key Shortcut (Double Vol-, Long Vol+, Vol+ & Vol- Chord) with ZERO volume drift!
+ * 1. Phone Volume Key Shortcut (Long Vol-, Long Vol+, Vol+ & Vol- Chord) with ZERO volume drift!
  * 2. TV Remote 1-Key Shortcut (Double Menu, Long Menu, Red/Green/Yellow/Blue, Info, or Custom Key)
  * 3. Screen Node Tree Extraction + Android 11+ Silent Screenshot OCR
  * 4. Native TYPE_ACCESSIBILITY_OVERLAY floating window & in-place bubble host (zero FGS background limits)
@@ -37,24 +37,14 @@ class TranslateAccessibilityService : AccessibilityService() {
     private var volChordFiredInCycle = false
     private var lastChordTriggerUptimeMs = 0L
 
-    // Phone Vol- double-tap state (zero volume drop on double-tap; preserves single tap & hold)
-    private var volDownSingleTapPending = false
-    private var volDownDoubleFired = false
-    private var volDownHolding = false
-    private var volDownHoldStartedLowering = false
-    private val volDownSingleTapRunnable = Runnable {
-        if (volDownSingleTapPending) {
-            volDownSingleTapPending = false
-            adjustVolumeStep(AudioManager.ADJUST_LOWER)
-        }
-    }
-    private val volDownHoldRepeatRunnable = object : Runnable {
-        override fun run() {
-            if (volDownHolding) {
-                volDownHoldStartedLowering = true
-                adjustVolumeStep(AudioManager.ADJUST_LOWER)
-                mainHandler.postDelayed(this, VOLUME_HOLD_REPEAT_MS)
-            }
+    // Phone Vol- long-press state (zero volume drop on long-press; short tap lowers 1 notch)
+    private var volDownLongPending = false
+    private var volDownLongFired = false
+    private val volDownLongRunnable = Runnable {
+        if (volDownLongPending && !volDownLongFired) {
+            volDownLongFired = true
+            lastChordTriggerUptimeMs = SystemClock.uptimeMillis()
+            dispatchConfiguredShortcutAction(interactiveFocus = TvCompat.isTelevision(this))
         }
     }
 
@@ -180,47 +170,28 @@ class TranslateAccessibilityService : AccessibilityService() {
         if (!volUpPressed && !volDownPressed) volChordFiredInCycle = false
 
         return when (cachedPhoneVolumeMode) {
-            "vol_down_double" -> {
+            "vol_down_long", "vol_down_double" -> {
                 if (isUpKey) return false
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
                         if (event.repeatCount == 0) {
-                            if (volDownSingleTapPending &&
-                                (now - lastChordTriggerUptimeMs) >= VOLUME_CHORD_COOLDOWN_MS
-                            ) {
-                                mainHandler.removeCallbacks(volDownSingleTapRunnable)
-                                mainHandler.removeCallbacks(volDownHoldRepeatRunnable)
-                                volDownSingleTapPending = false
-                                volDownHolding = false
-                                volDownHoldStartedLowering = false
-                                volDownDoubleFired = true
-                                lastChordTriggerUptimeMs = now
-                                dispatchConfiguredShortcutAction(interactiveFocus = TvCompat.isTelevision(this))
-                                return true
-                            }
-                            volDownDoubleFired = false
-                            volDownHolding = true
-                            volDownHoldStartedLowering = false
-                            mainHandler.removeCallbacks(volDownHoldRepeatRunnable)
-                            mainHandler.postDelayed(volDownHoldRepeatRunnable, VOLUME_HOLD_START_MS)
+                            volDownLongPending = true
+                            volDownLongFired = false
+                            mainHandler.removeCallbacks(volDownLongRunnable)
+                            mainHandler.postDelayed(volDownLongRunnable, LONG_PRESS_VOL_MS)
                         }
                         true
                     }
 
                     KeyEvent.ACTION_UP -> {
-                        mainHandler.removeCallbacks(volDownHoldRepeatRunnable)
-                        volDownHolding = false
-                        if (volDownDoubleFired) {
-                            volDownDoubleFired = false
-                            return true
+                        mainHandler.removeCallbacks(volDownLongRunnable)
+                        val fired = volDownLongFired
+                        val wasPending = volDownLongPending
+                        volDownLongPending = false
+                        volDownLongFired = false
+                        if (!fired && wasPending) {
+                            adjustVolumeStep(AudioManager.ADJUST_LOWER)
                         }
-                        if (volDownHoldStartedLowering) {
-                            volDownHoldStartedLowering = false
-                            return true
-                        }
-                        volDownSingleTapPending = true
-                        mainHandler.removeCallbacks(volDownSingleTapRunnable)
-                        mainHandler.postDelayed(volDownSingleTapRunnable, VOLUME_DOUBLE_TAP_DELAY_MS)
                         true
                     }
 
@@ -421,8 +392,7 @@ class TranslateAccessibilityService : AccessibilityService() {
     private fun cleanupInstance() {
         mainHandler.removeCallbacks(longMenuRunnable)
         mainHandler.removeCallbacks(volUpLongRunnable)
-        mainHandler.removeCallbacks(volDownSingleTapRunnable)
-        mainHandler.removeCallbacks(volDownHoldRepeatRunnable)
+        mainHandler.removeCallbacks(volDownLongRunnable)
         if (instance === this) {
             instance = null
         }
@@ -433,9 +403,6 @@ class TranslateAccessibilityService : AccessibilityService() {
         private const val VOLUME_CHORD_SIMULTANEOUS_MS = 500L
         private const val VOLUME_CHORD_ROCKER_MS = 420L
         private const val VOLUME_CHORD_COOLDOWN_MS = 550L
-        private const val VOLUME_DOUBLE_TAP_DELAY_MS = 320L
-        private const val VOLUME_HOLD_START_MS = 320L
-        private const val VOLUME_HOLD_REPEAT_MS = 95L
         private const val DOUBLE_TAP_WINDOW_MS = 420L
         private const val LONG_PRESS_MENU_MS = 480L
         private const val LONG_PRESS_VOL_MS = 420L
