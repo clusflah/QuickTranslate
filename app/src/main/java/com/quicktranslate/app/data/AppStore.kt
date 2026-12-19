@@ -188,10 +188,10 @@ class AppStore private constructor(context: Context) {
             bump()
         }
 
-    // --- AI LLM Multi-Slot Configuration (aligned with cmfa-tv) ---
+    // --- AI LLM Multi-Slot Configuration (aligned with cmfa-tv, encrypted via Android Keystore) ---
     fun loadAiConfig(): AiConfig = AiConfig(
         baseUrl = prefs.getString("ai_base_url", "https://api.deepseek.com")?.trim().orEmpty(),
-        apiKey = prefs.getString("ai_api_key", "")?.trim().orEmpty(),
+        apiKey = decryptSecret(prefs.getString("ai_api_key", "")).trim(),
         model = prefs.getString("ai_model", "deepseek-chat")?.trim().orEmpty(),
     )
 
@@ -201,7 +201,7 @@ class AppStore private constructor(context: Context) {
         val cleanModel = config.model.trim()
         prefs.edit()
             .putString("ai_base_url", cleanUrl)
-            .putString("ai_api_key", cleanKey)
+            .putString("ai_api_key", if (cleanKey.isEmpty()) "" else encryptSecret(cleanKey))
             .putString("ai_model", cleanModel)
             .apply()
 
@@ -215,7 +215,7 @@ class AppStore private constructor(context: Context) {
     }
 
     fun loadProviderProfiles(): MutableMap<String, AiProviderSavedProfile> {
-        val raw = prefs.getString("ai_provider_profiles_json", "{}") ?: "{}"
+        val raw = decryptSecret(prefs.getString("ai_provider_profiles_json", "{}")).ifBlank { "{}" }
         val map = AiConfig.decodeProfilesJson(raw)
         val active = loadAiConfig()
         if (active.baseUrl.isNotBlank() && active.apiKey.isNotBlank()) {
@@ -228,8 +228,9 @@ class AppStore private constructor(context: Context) {
     }
 
     fun saveProviderProfiles(map: Map<String, AiProviderSavedProfile>) {
+        val encoded = AiConfig.encodeProfilesJson(map)
         prefs.edit()
-            .putString("ai_provider_profiles_json", AiConfig.encodeProfilesJson(map))
+            .putString("ai_provider_profiles_json", if (encoded == "{}") "{}" else encryptSecret(encoded))
             .apply()
         bump()
     }
@@ -304,6 +305,63 @@ class AppStore private constructor(context: Context) {
     }
 
     companion object {
+        private const val KS_PROVIDER = "AndroidKeyStore"
+        private const val KS_ALIAS = "quick_translate_secret_v1"
+        private const val ENC_PREFIX = "enc:v1:"
+
+        @Synchronized
+        private fun getOrCreateKey(): javax.crypto.SecretKey {
+            val ks = java.security.KeyStore.getInstance(KS_PROVIDER).apply { load(null) }
+            (ks.getKey(KS_ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+            val gen = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                KS_PROVIDER
+            )
+            gen.init(
+                android.security.keystore.KeyGenParameterSpec.Builder(
+                    KS_ALIAS,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                        android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            return gen.generateKey()
+        }
+
+        private fun encryptSecret(plain: String): String {
+            if (plain.isEmpty() || plain.startsWith(ENC_PREFIX)) return plain
+            return runCatching {
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val iv = cipher.iv
+                val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+                val out = ByteArray(1 + iv.size + ct.size)
+                out[0] = iv.size.toByte()
+                System.arraycopy(iv, 0, out, 1, iv.size)
+                System.arraycopy(ct, 0, out, 1 + iv.size, ct.size)
+                ENC_PREFIX + android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)
+            }.getOrDefault(plain)
+        }
+
+        private fun decryptSecret(stored: String?): String {
+            if (stored.isNullOrEmpty()) return ""
+            if (!stored.startsWith(ENC_PREFIX)) return stored
+            return runCatching {
+                val raw = android.util.Base64.decode(stored.removePrefix(ENC_PREFIX), android.util.Base64.NO_WRAP)
+                if (raw.size < 2) return ""
+                val ivLen = raw[0].toInt() and 0xFF
+                if (ivLen <= 0 || raw.size <= 1 + ivLen) return ""
+                val iv = raw.copyOfRange(1, 1 + ivLen)
+                val ct = raw.copyOfRange(1 + ivLen, raw.size)
+                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(javax.crypto.Cipher.DECRYPT_MODE, getOrCreateKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ct), Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+
         @Volatile
         private var INSTANCE: AppStore? = null
 

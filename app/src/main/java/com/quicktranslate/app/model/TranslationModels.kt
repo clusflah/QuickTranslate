@@ -232,25 +232,25 @@ data class AiConfig(
 
     companion object {
         fun resolveProviderKey(baseUrl: String): String {
-            val raw = baseUrl.trim().lowercase(Locale.ROOT)
+            val raw = baseUrl.trim()
             if (raw.isEmpty()) return "custom"
+            val withScheme = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else "https://$raw"
+            val parsed = runCatching {
+                val u = java.net.URI(withScheme)
+                val h = u.host?.trim()?.lowercase(Locale.ROOT)?.trim('[', ']')?.takeIf { it.isNotEmpty() } ?: return@runCatching null
+                val port = if (u.port > 0) u.port else if (u.scheme.equals("http", true)) 80 else 443
+                h to port
+            }.getOrNull() ?: return "custom"
+            val (host, port) = parsed
             return when {
-                raw.contains("generativelanguage.googleapis.com") -> "gemini"
-                raw.contains("api.deepseek.com") -> "deepseek"
-                raw.contains("api.siliconflow.cn") -> "siliconflow"
-                raw.contains("dashscope.aliyuncs.com") -> "qwen"
-                raw.contains("open.bigmodel.cn") -> "zhipu"
-                raw.contains("api.openai.com") -> "openai"
-                raw.contains(":11434") -> "ollama"
-                else -> {
-                    val host = raw
-                        .removePrefix("https://")
-                        .removePrefix("http://")
-                        .substringBefore('/')
-                        .substringBefore(':')
-                        .trim()
-                    if (host.isNotBlank()) "custom:$host" else "custom"
-                }
+                host == "generativelanguage.googleapis.com" -> "gemini"
+                host == "api.deepseek.com" -> "deepseek"
+                host == "api.siliconflow.cn" -> "siliconflow"
+                host == "dashscope.aliyuncs.com" -> "qwen"
+                host == "open.bigmodel.cn" -> "zhipu"
+                host == "api.openai.com" -> "openai"
+                port == 11434 -> "ollama"
+                else -> "custom:$host"
             }
         }
 
