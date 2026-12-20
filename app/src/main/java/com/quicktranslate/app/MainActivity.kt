@@ -57,6 +57,7 @@ import com.quicktranslate.app.ui.theme.HudBackground
 import com.quicktranslate.app.ui.theme.LocalHudColors
 import com.quicktranslate.app.ui.theme.QuickTranslateTheme
 import com.quicktranslate.app.ui.theme.bouncyClickable
+import com.quicktranslate.app.update.appUpdater
 import com.quicktranslate.app.util.TvCompat
 
 enum class MainNavTab(val label: String, val icon: ImageVector) {
@@ -155,6 +156,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // 有新版本时提示（每 20 小时最多自动检查一次）
+        appUpdater.autoCheck(this)
     }
 
     override fun onNewIntent(intent: Intent) {

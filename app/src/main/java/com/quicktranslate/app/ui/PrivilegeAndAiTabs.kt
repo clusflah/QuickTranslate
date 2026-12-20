@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Visibility
@@ -78,6 +79,8 @@ import com.quicktranslate.app.ui.theme.HudGlassCard
 import com.quicktranslate.app.ui.theme.HudPreferenceGroup
 import com.quicktranslate.app.ui.theme.HudPreferenceRow
 import com.quicktranslate.app.ui.theme.LocalHudColors
+import com.quicktranslate.app.update.AppUpdater
+import com.quicktranslate.app.update.appUpdater
 import com.quicktranslate.app.ui.theme.bouncyClickable
 import kotlinx.coroutines.launch
 
@@ -740,6 +743,22 @@ fun AiAndSettingsTabScreen() {
                         trailing = { RadioDot(selected = selected) }
                     )
                 }
+            }
+        }
+
+        // 4. App Version & In-App Update
+        item {
+            val currentVer = remember(ctx) { appUpdater.currentVersion(ctx) }
+            HudPreferenceGroup(title = "应用版本与更新") {
+                HudPreferenceRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = "检查更新",
+                    subtitle = "当前版本 v$currentVer · 从 GitHub Releases 检查并下载新版",
+                    showDivider = false,
+                    onClick = {
+                        AppUpdater.findActivity(ctx)?.let { appUpdater.checkNow(it) }
+                    }
+                )
             }
         }
     }
