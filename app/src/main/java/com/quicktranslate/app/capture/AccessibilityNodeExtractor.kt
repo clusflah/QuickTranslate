@@ -3,9 +3,11 @@ package com.quicktranslate.app.capture
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Build
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.quicktranslate.app.model.CapturedTextBlock
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.sqrt
 
@@ -14,6 +16,18 @@ import kotlin.math.sqrt
  * Extracts visible foreground app text blocks + exact screen bounding boxes without taking screenshots.
  */
 object AccessibilityNodeExtractor {
+
+    private const val MAX_TRAVERSE_DEPTH = 64
+    private const val MAX_VISITED_NODES = 4000
+    private const val MAX_CAPTURED_BLOCKS = 120
+    private const val MAX_TEXT_LENGTH = 3000
+
+    private val STANDALONE_BULLET_REGEX = Regex("^[•·◦▪▫‣\\-*]+$")
+    private val NO_SPACE_BEFORE_CHARS = setOf(
+        '.', ',', ';', ':', '!', '?', ')', ']', '}', '%',
+        '。', '，', '；', '：', '！', '？', '）', '】', '、',
+    )
+    private val NO_SPACE_AFTER_CHARS = setOf('(', '[', '{', '（', '【', '“', '‘', '/')
 
     private val IGNORED_PACKAGES = setOf(
         "com.android.systemui",
@@ -29,15 +43,39 @@ object AccessibilityNodeExtractor {
         val sourcePackage: String,
     )
 
-    private data class RawNodeCapture(
+    internal data class BoxRect(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        val width: Int get() = (right - left).coerceAtLeast(0)
+        val height: Int get() = (bottom - top).coerceAtLeast(0)
+        val centerY: Int get() = (top + bottom) / 2
+
+        fun contains(other: BoxRect): Boolean =
+            left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
+
+        fun union(other: BoxRect): BoxRect = BoxRect(
+            left = minOf(left, other.left),
+            top = minOf(top, other.top),
+            right = maxOf(right, other.right),
+            bottom = maxOf(bottom, other.bottom),
+        )
+    }
+
+    internal data class RawNodeCapture(
         val text: String,
-        val bounds: Rect,
+        val bounds: BoxRect,
         val textSizePx: Float,
+        val hasExactTextSize: Boolean = false,
+        val isClickable: Boolean = false,
+        val isBlock: Boolean = false,
     )
 
     fun extractFromService(service: AccessibilityService): NodeExtractionOutput {
         val dm = service.resources.displayMetrics
-        val screenRect = Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        val screenRect = resolveScreenRect(service)
         val selfPkg = service.packageName
 
         val rawItems = ArrayList<RawNodeCapture>()
@@ -47,8 +85,7 @@ object AccessibilityNodeExtractor {
         if (!winList.isNullOrEmpty()) {
             // Inspect active/focused application windows from top to bottom
             val appWindows = winList.filter { w ->
-                w.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
-                    w.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER.inv() && w.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                w.type == AccessibilityWindowInfo.TYPE_APPLICATION
             }
             val candidates = appWindows.ifEmpty {
                 winList.filter {
@@ -58,7 +95,7 @@ object AccessibilityNodeExtractor {
                 }
             }
 
-            var visitedBudget = 950
+            var visitedBudget = MAX_VISITED_NODES
             for (win in candidates) {
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString().orEmpty()
@@ -66,7 +103,15 @@ object AccessibilityNodeExtractor {
                 if (detectedPkg.isBlank() && pkg.isNotBlank()) {
                     detectedPkg = pkg
                 }
-                visitedBudget = traverseNode(root, screenRect, rawItems, 0, visitedBudget)
+                visitedBudget = traverseNode(
+                    node = root,
+                    screenRect = screenRect,
+                    out = rawItems,
+                    depth = 0,
+                    remainingBudget = visitedBudget,
+                    inWebView = false,
+                    density = dm.density,
+                )
                 if (visitedBudget <= 0) break
             }
         }
@@ -78,16 +123,45 @@ object AccessibilityNodeExtractor {
                 val pkg = activeRoot.packageName?.toString().orEmpty()
                 if (pkg != selfPkg && pkg !in IGNORED_PACKAGES) {
                     detectedPkg = pkg
-                    traverseNode(activeRoot, screenRect, rawItems, 0, 950)
+                    traverseNode(
+                        node = activeRoot,
+                        screenRect = screenRect,
+                        out = rawItems,
+                        depth = 0,
+                        remainingBudget = MAX_VISITED_NODES,
+                        inWebView = false,
+                        density = dm.density,
+                    )
                 }
             }
         }
 
-        val cleaned = deduplicateAndOrder(rawItems, dm.density)
+        val cleaned = deduplicateAndOrderRaw(rawItems, dm.density).mapIndexed { index, item ->
+            CapturedTextBlock(
+                id = index,
+                text = item.text,
+                bounds = Rect(item.bounds.left, item.bounds.top, item.bounds.right, item.bounds.bottom),
+                fromOcr = false,
+                originalTextSizePx = item.textSizePx,
+            )
+        }
         return NodeExtractionOutput(
             blocks = cleaned,
             sourcePackage = detectedPkg,
         )
+    }
+
+    private fun resolveScreenRect(service: AccessibilityService): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = runCatching {
+                service.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+            }.getOrNull()
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                return Rect(0, 0, bounds.width(), bounds.height())
+            }
+        }
+        val dm = service.resources.displayMetrics
+        return Rect(0, 0, dm.widthPixels, dm.heightPixels)
     }
 
     private fun traverseNode(
@@ -96,48 +170,130 @@ object AccessibilityNodeExtractor {
         out: MutableList<RawNodeCapture>,
         depth: Int,
         remainingBudget: Int,
+        inWebView: Boolean,
+        density: Float,
     ): Int {
-        if (remainingBudget <= 0 || depth > 30) return 0
+        if (remainingBudget <= 0) return 0
+        // Only prune this deep branch — NEVER zero out remainingBudget for sibling subtrees!
+        if (depth > MAX_TRAVERSE_DEPTH) return remainingBudget
         var budget = remainingBudget - 1
 
         if (!node.isVisibleToUser) return budget
 
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
+        val hasValidBounds = bounds.width() >= 10 && bounds.height() >= 10
         val intersects = Rect.intersects(bounds, screenRect)
-        if (!intersects || bounds.width() < 10 || bounds.height() < 10) {
+        // Prune clearly offscreen subtrees, but still traverse 0-size CSS/layout wrappers that may hold visible children
+        if (!bounds.isEmpty && !intersects) {
             return budget
         }
 
-        val clipped = Rect(bounds)
-        clipped.intersect(screenRect)
-
-        val directText = node.text?.toString()?.trim().orEmpty()
         val childCount = node.childCount
-
-        if (directText.isNotBlank() && isMeaningfulTranslatableText(directText)) {
-            val measuredPx = extractNodeTextSizePx(node, directText, clipped.width(), clipped.height())
-            out.add(RawNodeCapture(directText, clipped, measuredPx))
-        } else if (childCount == 0) {
-            // Leaf icon/image buttons sometimes carry meaningful labels in contentDescription
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            if (desc.length >= 2 && isMeaningfulTranslatableText(desc)) {
-                val measuredPx = extractNodeTextSizePx(node, desc, clipped.width(), clipped.height())
-                out.add(RawNodeCapture(desc, clipped, measuredPx))
-            }
+        if (!hasValidBounds && childCount == 0) {
+            return budget
         }
 
+        val cls = node.className?.toString().orEmpty()
+        val nowInWebView = inWebView || cls.contains("WebView", ignoreCase = true)
+        val clipped = if (hasValidBounds && intersects) {
+            Rect(bounds).apply { intersect(screenRect) }
+        } else {
+            null
+        }
+
+        val directText = node.text?.toString()?.trim().orEmpty()
+        val clickable = node.isClickable
+        val startIdx = out.size
+        var addedDirect = false
+
+        if (clipped != null && directText.isNotBlank() && isExtractableNodeText(directText, nowInWebView)) {
+            val (measuredPx, exact) = extractNodeTextSizePx(node, directText, clipped.width(), clipped.height())
+            out.add(
+                RawNodeCapture(
+                    text = directText,
+                    bounds = BoxRect(clipped.left, clipped.top, clipped.right, clipped.bottom),
+                    textSizePx = measuredPx,
+                    hasExactTextSize = exact,
+                    isClickable = clickable,
+                    isBlock = false,
+                )
+            )
+            addedDirect = true
+        }
+
+        val childStartIdx = out.size
         for (i in 0 until childCount) {
             if (budget <= 0) break
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-            budget = traverseNode(child, screenRect, out, depth + 1, budget)
+            budget = traverseNode(child, screenRect, out, depth + 1, budget, nowInWebView, density)
         }
+
+        // Remove duplicate child text when parent already emitted the exact same text (common on <a> / buttons)
+        if (addedDirect && out.size > childStartIdx) {
+            val normDirect = normalizeWhitespace(directText)
+            var idx = out.size - 1
+            while (idx >= childStartIdx) {
+                if (normalizeWhitespace(out[idx].text).equals(normDirect, ignoreCase = true)) {
+                    out.removeAt(idx)
+                }
+                idx--
+            }
+        }
+
+        // Propagate clickability from inline link wrappers (e.g. <a><span>examples</span></a>) to their sole text run
+        if (!addedDirect && clickable && out.size - childStartIdx == 1) {
+            val only = out[childStartIdx]
+            if (!only.isClickable) {
+                out[childStartIdx] = only.copy(isClickable = true)
+            }
+        }
+
+        // Fallback to contentDescription if neither this node nor any descendant emitted text
+        if (out.size == startIdx && clipped != null) {
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (desc.length >= 2 && isMeaningfulTranslatableText(desc)) {
+                val (measuredPx, exact) = extractNodeTextSizePx(node, desc, clipped.width(), clipped.height())
+                out.add(
+                    RawNodeCapture(
+                        text = desc,
+                        bounds = BoxRect(clipped.left, clipped.top, clipped.right, clipped.bottom),
+                        textSizePx = measuredPx,
+                        hasExactTextSize = exact,
+                        isClickable = clickable,
+                        isBlock = false,
+                    )
+                )
+            }
+        }
+
+        // Inside WebViews, merge fragmented inline runs (e.g. text + <a>link</a> + text inside <p>/<li>)
+        // into one coherent paragraph so links translate in context and wrapped rects don't hide sibling bubbles.
+        if (nowInWebView && !addedDirect && out.size - childStartIdx >= 2) {
+            val slice = out.subList(childStartIdx, out.size).toList()
+            val merged = mergeInlineSiblingRuns(slice, density)
+            if (merged.size < slice.size) {
+                out.subList(childStartIdx, out.size).clear()
+                out.addAll(merged)
+            }
+        }
+
         return budget
+    }
+
+    private fun isExtractableNodeText(raw: String, inWebView: Boolean): Boolean {
+        val text = raw.trim()
+        if (text.isEmpty() || text.length > MAX_TEXT_LENGTH) return false
+        if (STANDALONE_BULLET_REGEX.matches(text)) return false
+        if (isMeaningfulTranslatableText(text)) return true
+        // Keep short inline connectors/punctuation inside WebViews so inline merge preserves full sentences;
+        // any unmerged non-meaningful fragments are filtered out later in deduplicateAndOrderRaw.
+        return inWebView && text.length <= 8
     }
 
     internal fun isMeaningfulTranslatableText(raw: String): Boolean {
         val text = raw.trim()
-        if (text.isEmpty() || text.length > 1200) return false
+        if (text.isEmpty() || text.length > MAX_TEXT_LENGTH) return false
         // Must contain at least one letter or CJK/Kana/Hangul/Cyrillic character (ignore pure numbers, clocks, symbols)
         var hasLetter = false
         for (ch in text) {
@@ -161,16 +317,16 @@ object AccessibilityNodeExtractor {
         text: String,
         boxWidthPx: Int,
         boxHeightPx: Int,
-    ): Float {
+    ): Pair<Float, Boolean> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val exact = runCatching {
                 node.extraRenderingInfo?.textSizeInPx ?: -1f
             }.getOrDefault(-1f)
             if (exact > 6f && exact < 300f) {
-                return exact
+                return exact to true
             }
         }
-        return estimateTextSizePx(text, boxWidthPx, boxHeightPx)
+        return estimateTextSizePx(text, boxWidthPx, boxHeightPx) to false
     }
 
     /**
@@ -206,10 +362,150 @@ object AccessibilityNodeExtractor {
         }
     }
 
-    private fun deduplicateAndOrder(
+    /**
+     * Merges consecutive inline text/link runs emitted by the same WebView paragraph or list item
+     * (e.g. "Here are some " + <a>"examples"</a> + " of common actions...") while leaving standalone
+     * clickable nav bars, separate paragraphs, and distinct table columns untouched.
+     */
+    internal fun mergeInlineSiblingRuns(
+        runs: List<RawNodeCapture>,
+        density: Float,
+    ): List<RawNodeCapture> {
+        if (runs.size < 2) return runs
+        val safeDensity = density.coerceAtLeast(1f)
+        val result = ArrayList<RawNodeCapture>(runs.size)
+
+        var current = runs[0]
+        var currentHasPlainText = !current.isClickable
+        var currentMergedCount = 1
+
+        fun finalizeCurrent() {
+            if (currentMergedCount > 1) {
+                val finalSize = if (current.hasExactTextSize && current.textSizePx > 6f) {
+                    current.textSizePx
+                } else {
+                    estimateTextSizePx(current.text, current.bounds.width, current.bounds.height)
+                }
+                result.add(
+                    current.copy(
+                        textSizePx = finalSize,
+                        isBlock = true,
+                    )
+                )
+            } else {
+                result.add(current)
+            }
+        }
+
+        for (i in 1 until runs.size) {
+            val next = runs[i]
+            if (canMergeInlineRun(current, currentHasPlainText, next, safeDensity)) {
+                val mergedText = joinInlineText(current.text, next.text)
+                val mergedBounds = current.bounds.union(next.bounds)
+                val exactSize = when {
+                    current.hasExactTextSize && current.textSizePx > 6f -> current.textSizePx to true
+                    next.hasExactTextSize && next.textSizePx > 6f -> next.textSizePx to true
+                    else -> minOf(
+                        current.textSizePx.takeIf { it > 6f } ?: Float.MAX_VALUE,
+                        next.textSizePx.takeIf { it > 6f } ?: Float.MAX_VALUE,
+                    ).let { if (it == Float.MAX_VALUE) 0f else it } to false
+                }
+                current = RawNodeCapture(
+                    text = mergedText,
+                    bounds = mergedBounds,
+                    textSizePx = exactSize.first,
+                    hasExactTextSize = exactSize.second,
+                    isClickable = current.isClickable && next.isClickable,
+                    isBlock = false,
+                )
+                currentHasPlainText = currentHasPlainText || !next.isClickable
+                currentMergedCount++
+            } else {
+                finalizeCurrent()
+                current = next
+                currentHasPlainText = !next.isClickable
+                currentMergedCount = 1
+            }
+        }
+        finalizeCurrent()
+        return result
+    }
+
+    private fun canMergeInlineRun(
+        cur: RawNodeCapture,
+        curHasPlainText: Boolean,
+        next: RawNodeCapture,
+        density: Float,
+    ): Boolean {
+        if (cur.isBlock || next.isBlock) return false
+        if (cur.text.length + next.text.length > MAX_TEXT_LENGTH) return false
+        // Never merge a pure bar of clickable buttons/links with no plain prose text
+        if (!curHasPlainText && cur.isClickable && next.isClickable) return false
+
+        // Reject drastically different font sizes (e.g. heading vs body paragraph)
+        if (cur.textSizePx > 8f && next.textSizePx > 8f) {
+            val maxRatio = if (cur.hasExactTextSize && next.hasExactTextSize) 1.3f else 1.65f
+            val larger = maxOf(cur.textSizePx, next.textSizePx)
+            val smaller = minOf(cur.textSizePx, next.textSizePx)
+            if (larger > smaller * maxRatio) return false
+        }
+
+        val refFontPx = when {
+            cur.textSizePx > 8f && next.textSizePx > 8f -> minOf(cur.textSizePx, next.textSizePx)
+            cur.textSizePx > 8f -> cur.textSizePx
+            next.textSizePx > 8f -> next.textSizePx
+            else -> minOf(cur.bounds.height, next.bounds.height).toFloat() * 0.65f
+        }.coerceAtLeast(14f * density)
+        val lineH = (refFontPx * 1.45f).coerceAtLeast(22f * density)
+
+        val overlapY = minOf(cur.bounds.bottom, next.bounds.bottom) - maxOf(cur.bounds.top, next.bounds.top)
+        val minH = minOf(cur.bounds.height, next.bounds.height).coerceAtLeast(1)
+        val sameLineOrOverlapping = overlapY >= (minH * 0.2f).toInt().coerceAtLeast(2)
+
+        if (sameLineOrOverlapping) {
+            val hGap = maxOf(0, maxOf(next.bounds.left - cur.bounds.right, cur.bounds.left - next.bounds.right))
+            return hGap <= (lineH * 2.2f).toInt()
+        }
+
+        // Direct line wrap inside the same paragraph (e.g. link at end of line 1, continuation on line 2)
+        if (next.bounds.top >= cur.bounds.bottom - 4) {
+            val vGap = next.bounds.top - cur.bounds.bottom
+            val maxWrapGap = (lineH * 0.45f).toInt().coerceAtLeast((8f * density).toInt())
+            val overlapX = minOf(cur.bounds.right, next.bounds.right) - maxOf(cur.bounds.left, next.bounds.left)
+            val alignedLeft = abs(next.bounds.left - cur.bounds.left) <= (lineH * 3f).toInt()
+            return vGap <= maxWrapGap && (overlapX > 0 || alignedLeft)
+        }
+
+        return false
+    }
+
+    internal fun joinInlineText(first: String, second: String): String {
+        val a = first.trim()
+        val b = second.trim()
+        if (a.isEmpty()) return b
+        if (b.isEmpty()) return a
+        val lastCh = a.last()
+        val firstCh = b.first()
+        val noSpace = firstCh in NO_SPACE_BEFORE_CHARS ||
+            lastCh in NO_SPACE_AFTER_CHARS ||
+            (isCjkLike(lastCh) && isCjkLike(firstCh))
+        return if (noSpace) "$a$b" else "$a $b"
+    }
+
+    private fun isCjkLike(ch: Char): Boolean {
+        val script = Character.UnicodeScript.of(ch.code)
+        return script == Character.UnicodeScript.HAN ||
+            script == Character.UnicodeScript.HIRAGANA ||
+            script == Character.UnicodeScript.KATAKANA
+    }
+
+    private fun normalizeWhitespace(text: String): String =
+        text.replace(Regex("\\s+"), " ").trim()
+
+    internal fun deduplicateAndOrderRaw(
         raw: List<RawNodeCapture>,
         density: Float,
-    ): List<CapturedTextBlock> {
+    ): List<RawNodeCapture> {
         if (raw.isEmpty()) return emptyList()
 
         // Sort top-to-bottom (row quantized by ~18dp), then left-to-right
@@ -222,31 +518,24 @@ object AccessibilityNodeExtractor {
 
         val accepted = ArrayList<RawNodeCapture>()
         for (item in sorted) {
-            val normalized = item.text.replace(Regex("\\s+"), " ").trim()
+            val normalized = normalizeWhitespace(item.text)
+            if (!isMeaningfulTranslatableText(normalized)) continue
             val rect = item.bounds
             val duplicate = accepted.any { existing ->
                 val existingTxt = existing.text
                 val existingRect = existing.bounds
                 val sameText = existingTxt.equals(normalized, ignoreCase = true)
-                val overlapVert = kotlin.math.abs(existingRect.centerY() - rect.centerY()) < rowBandPx * 2
+                val overlapVert = abs(existingRect.centerY - rect.centerY) < rowBandPx * 2
                 val spatiallyInside = existingRect.contains(rect) || rect.contains(existingRect)
                 (sameText && (overlapVert || spatiallyInside)) ||
                     (spatiallyInside && existingTxt.contains(normalized) && existingTxt.length <= normalized.length + 6)
             }
             if (!duplicate) {
-                accepted.add(RawNodeCapture(normalized, rect, item.textSizePx))
+                accepted.add(item.copy(text = normalized))
             }
-            if (accepted.size >= 42) break
+            if (accepted.size >= MAX_CAPTURED_BLOCKS) break
         }
 
-        return accepted.mapIndexed { index, item ->
-            CapturedTextBlock(
-                id = index,
-                text = item.text,
-                bounds = item.bounds,
-                fromOcr = false,
-                originalTextSizePx = item.textSizePx,
-            )
-        }
+        return accepted
     }
 }

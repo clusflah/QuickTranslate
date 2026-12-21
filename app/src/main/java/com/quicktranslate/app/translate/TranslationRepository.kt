@@ -98,7 +98,10 @@ object TranslationRepository {
 
         val store = AppStore.get(context)
         val srcLang = store.sourceLang
-        val combinedSample = blocks.joinToString(" ") { it.text }.take(500)
+        val combinedSample = blocks
+            .sortedByDescending { it.text.length }
+            .joinToString(" ") { it.text }
+            .take(800)
         val effectiveTarget = SupportedLanguages.resolveEffectiveTargetLang(
             text = combinedSample,
             sourceLang = srcLang,
@@ -137,9 +140,13 @@ object TranslationRepository {
             providerLabel = freshProvider
             for (i in uncachedBlocks.indices) {
                 val blk = uncachedBlocks[i]
-                val tr = freshList.getOrNull(i)?.trim().orEmpty().ifBlank { blk.text }
-                translatedMap[blk.id] = tr
-                segmentCache.put(cacheKey(engineTag, effectiveTarget, blk.text), tr)
+                val rawTr = freshList.getOrNull(i)?.trim().orEmpty()
+                if (rawTr.isNotBlank()) {
+                    translatedMap[blk.id] = rawTr
+                    segmentCache.put(cacheKey(engineTag, effectiveTarget, blk.text), rawTr)
+                } else {
+                    translatedMap[blk.id] = blk.text
+                }
             }
         }
 

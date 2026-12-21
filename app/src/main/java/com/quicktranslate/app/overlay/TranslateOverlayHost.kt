@@ -1483,8 +1483,11 @@ object TranslateOverlayHost {
             val displayBlocks = result.blocks
                 .filter { !it.translated.trim().equals(it.original.trim(), ignoreCase = true) }
                 .ifEmpty { result.blocks }
-            val screenW = ctx.resources.displayMetrics.widthPixels
-            val screenH = ctx.resources.displayMetrics.heightPixels
+            val screenBounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { ctx.getSystemService<WindowManager>()?.maximumWindowMetrics?.bounds }.getOrNull()
+            } else null
+            val screenW = screenBounds?.width()?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
+            val screenH = screenBounds?.height()?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
             val scaledDensity = (density.density * density.fontScale).coerceAtLeast(1f)
 
             for (blk in displayBlocks) {
@@ -1541,7 +1544,6 @@ object TranslateOverlayHost {
 
                 val allowMultiLine = maxBubbleHeightPx >= (rawOrigTextPx * 1.95f) ||
                     blk.bounds.height() >= (rawOrigTextPx * 1.95f)
-                val maxLinesForFit = if (allowMultiLine) 4 else 1
 
                 val fittedSp = remember(
                     blk.id,
@@ -1550,7 +1552,7 @@ object TranslateOverlayHost {
                     availableWidthPx,
                     maxBubbleHeightPx,
                     baseFontSp,
-                    maxLinesForFit,
+                    allowMultiLine,
                 ) {
                     val minSp = 8.0f
                     fun fitsAt(candidateSp: Float, boxW: Int): Boolean {
@@ -1558,6 +1560,12 @@ object TranslateOverlayHost {
                         val vPadPx = with(density) { (if (candidateSp < 11f) 1.5.dp else 2.5.dp).roundToPx() }
                         val innerW = (boxW - hPadPx * 2).coerceAtLeast(24)
                         val innerH = (maxBubbleHeightPx - vPadPx * 2).coerceAtLeast(16)
+                        val lineStepPx = (candidateSp * scaledDensity * 1.16f).coerceAtLeast(12f)
+                        val candidateMaxLines = if (allowMultiLine) {
+                            (innerH / lineStepPx).toInt().coerceIn(2, 36)
+                        } else {
+                            1
+                        }
                         val measured = textMeasurer.measure(
                             text = blk.translated,
                             style = TextStyle(
@@ -1565,7 +1573,7 @@ object TranslateOverlayHost {
                                 lineHeight = (candidateSp * 1.16f).sp,
                                 fontWeight = FontWeight.Medium,
                             ),
-                            maxLines = maxLinesForFit,
+                            maxLines = candidateMaxLines,
                             overflow = TextOverflow.Clip,
                             constraints = Constraints(maxWidth = innerW, maxHeight = innerH),
                         )
@@ -1603,8 +1611,18 @@ object TranslateOverlayHost {
                     blk.bounds.width().coerceAtMost(availableWidthPx).toDp().coerceAtLeast(32.dp)
                 }
                 val maxWidthDp = with(density) { availableWidthPx.toDp().coerceAtLeast(minWidthDp) }
-                val minHeightDp = with(density) { blk.bounds.height().toDp().coerceIn(20.dp, 120.dp) }
-                val maxHeightDp = with(density) { maxBubbleHeightPx.toDp().coerceAtLeast(minHeightDp) }
+                val maxHeightDp = with(density) { maxBubbleHeightPx.toDp().coerceAtLeast(20.dp) }
+                val minHeightDp = with(density) {
+                    blk.bounds.height().toDp().coerceIn(20.dp, 420.dp).coerceAtMost(maxHeightDp)
+                }
+                val finalMaxLines = if (allowMultiLine) {
+                    val vPadPx = with(density) { padVDp.roundToPx() }
+                    val innerH = (maxBubbleHeightPx - vPadPx * 2).coerceAtLeast(16)
+                    val lineStepPx = (fittedSp * scaledDensity * 1.16f).coerceAtLeast(12f)
+                    (innerH / lineStepPx).toInt().coerceIn(2, 36)
+                } else {
+                    1
+                }
 
                 Surface(
                     shape = RoundedCornerShape(7.dp),
@@ -1631,7 +1649,7 @@ object TranslateOverlayHost {
                             fontSize = fittedSp.sp,
                             lineHeight = (fittedSp * 1.16f).sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = maxLinesForFit,
+                            maxLines = finalMaxLines,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

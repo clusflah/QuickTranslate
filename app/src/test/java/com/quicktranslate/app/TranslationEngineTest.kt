@@ -118,4 +118,150 @@ class TranslationEngineTest {
         assertTrue("Heading ($headingPx) should be larger than list item ($itemPx)", headingPx > itemPx)
         assertTrue("Multi-line paragraph ($multiLinePx) should not inflate to full box height", multiLinePx < 70f)
     }
+
+    @Test
+    fun nodeExtractor_mergesWebViewInlineLinksIntoCoherentParagraphsWithoutMergingNavBars() {
+        val density = 3.0f
+        // Case 1: Bullet item with inline <a> link and wrapped continuation overlapping line 1
+        val bulletRuns = listOf(
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Here are some",
+                bounds = AccessibilityNodeExtractor.BoxRect(170, 1170, 470, 1230),
+                textSizePx = 42f,
+                isClickable = false,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "examples",
+                bounds = AccessibilityNodeExtractor.BoxRect(480, 1170, 700, 1230),
+                textSizePx = 42f,
+                isClickable = true,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "of common actions you can perform with Workers.",
+                bounds = AccessibilityNodeExtractor.BoxRect(170, 1170, 910, 1420),
+                textSizePx = 42f,
+                isClickable = false,
+            ),
+        )
+        val mergedBullet = AccessibilityNodeExtractor.mergeInlineSiblingRuns(bulletRuns, density)
+        assertEquals(1, mergedBullet.size)
+        assertEquals(
+            "Here are some examples of common actions you can perform with Workers.",
+            mergedBullet[0].text
+        )
+        assertEquals(AccessibilityNodeExtractor.BoxRect(170, 1170, 910, 1420), mergedBullet[0].bounds)
+        assertTrue(mergedBullet[0].isBlock)
+
+        // Case 2: Paragraph with link at end of line 1 and continuation on line 2
+        val paraRuns = listOf(
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "We invite you to join the",
+                bounds = AccessibilityNodeExtractor.BoxRect(80, 1690, 620, 1750),
+                textSizePx = 42f,
+                isClickable = false,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Discord",
+                bounds = AccessibilityNodeExtractor.BoxRect(630, 1690, 800, 1750),
+                textSizePx = 42f,
+                isClickable = true,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "community. This is a great place to get help.",
+                bounds = AccessibilityNodeExtractor.BoxRect(80, 1765, 920, 1940),
+                textSizePx = 42f,
+                isClickable = false,
+            ),
+        )
+        val mergedPara = AccessibilityNodeExtractor.mergeInlineSiblingRuns(paraRuns, density)
+        assertEquals(1, mergedPara.size)
+        assertEquals(
+            "We invite you to join the Discord community. This is a great place to get help.",
+            mergedPara[0].text
+        )
+
+        // Case 3: Pure clickable nav bar MUST NOT merge
+        val navRuns = listOf(
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Home",
+                bounds = AccessibilityNodeExtractor.BoxRect(40, 100, 160, 150),
+                textSizePx = 36f,
+                isClickable = true,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Docs",
+                bounds = AccessibilityNodeExtractor.BoxRect(190, 100, 310, 150),
+                textSizePx = 36f,
+                isClickable = true,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Pricing",
+                bounds = AccessibilityNodeExtractor.BoxRect(340, 100, 480, 150),
+                textSizePx = 36f,
+                isClickable = true,
+            ),
+        )
+        val mergedNav = AccessibilityNodeExtractor.mergeInlineSiblingRuns(navRuns, density)
+        assertEquals(3, mergedNav.size)
+
+        // Case 4: Separate paragraphs with paragraph vertical margin MUST NOT merge
+        val separateParas = listOf(
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Hi,",
+                bounds = AccessibilityNodeExtractor.BoxRect(80, 350, 180, 410),
+                textSizePx = 42f,
+                isClickable = false,
+            ),
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Congratulations on deploying your first Workers script.",
+                bounds = AccessibilityNodeExtractor.BoxRect(80, 500, 960, 680),
+                textSizePx = 42f,
+                isClickable = false,
+            ),
+        )
+        val mergedSeparate = AccessibilityNodeExtractor.mergeInlineSiblingRuns(separateParas, density)
+        assertEquals(2, mergedSeparate.size)
+    }
+
+    @Test
+    fun nodeExtractor_keepsMoreThan42BlocksAndJoinsInlinePunctuationCleanly() {
+        assertEquals("Click here.", AccessibilityNodeExtractor.joinInlineText("Click here", "."))
+        assertEquals("点击这里", AccessibilityNodeExtractor.joinInlineText("点击", "这里"))
+
+        val many = (0 until 60).map { idx ->
+            AccessibilityNodeExtractor.RawNodeCapture(
+                text = "Paragraph item $idx",
+                bounds = AccessibilityNodeExtractor.BoxRect(40, idx * 80, 900, idx * 80 + 50),
+                textSizePx = 36f,
+            )
+        }
+        val accepted = AccessibilityNodeExtractor.deduplicateAndOrderRaw(many, density = 3.0f)
+        assertEquals(60, accepted.size)
+    }
+
+    @Test
+    fun freeWebTranslator_chunksByCharsAndPreservesIndexAlignmentWhenLineMissing() {
+        val chunks = FreeWebTranslator.chunkByCountAndChars(
+            texts = listOf("a".repeat(600), "b".repeat(600), "c".repeat(600)),
+            maxItems = 15,
+            maxChars = 1200,
+        )
+        assertEquals(3, chunks.size)
+
+        // Missing [1] must NOT shift [2] into slot 1
+        val partial = "[0] 第一段\n[2] 第三段"
+        val unpackedPartial = FreeWebTranslator.unpackIndexedBatchLines(
+            partial,
+            listOf("First", "Second", "Third")
+        )
+        assertEquals(listOf("第一段", "", "第三段"), unpackedPartial)
+
+        // Inline merged markers recover all items
+        val inline = "[0] 你好 [1] 世界 [2] 测试"
+        val unpackedInline = FreeWebTranslator.unpackIndexedBatchLines(
+            inline,
+            listOf("Hello", "World", "Test")
+        )
+        assertEquals(listOf("你好", "世界", "测试"), unpackedInline)
+    }
 }

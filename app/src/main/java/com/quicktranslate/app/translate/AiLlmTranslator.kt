@@ -161,7 +161,7 @@ object AiLlmTranslator {
         val targetName = SupportedLanguages.nameOf(targetLang)
         val outAll = ArrayList<String>(texts.size)
 
-        for (chunk in texts.chunked(30)) {
+        for (chunk in FreeWebTranslator.chunkByCountAndChars(texts, maxItems = 20, maxChars = 2500)) {
             val numberedInput = chunk.mapIndexed { i, t -> "[$i] ${t.replace('\n', ' ')}" }.joinToString("\n")
             val systemPrompt =
                 "You are translating Android app screen UI elements into $targetName ($targetLang). " +

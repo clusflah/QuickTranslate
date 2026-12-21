@@ -193,7 +193,7 @@ object OcrExtractor {
 
         val sorted = rawSegments
             .sortedWith(compareBy<RawOcrSegment> { it.bounds.top / 32 }.thenBy { it.bounds.left })
-            .take(42)
+            .take(120)
 
         return sorted.mapIndexed { idx, seg ->
             CapturedTextBlock(

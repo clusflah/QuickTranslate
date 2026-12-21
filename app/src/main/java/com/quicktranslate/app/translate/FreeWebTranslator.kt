@@ -135,50 +135,18 @@ object FreeWebTranslator {
         sourceLang: String,
         targetLang: String,
     ): FreeBatchOutput {
-        val token = fetchEdgeToken()
         val fromParam = normalizeEdgeLang(sourceLang, isSource = true)
         val toParam = normalizeEdgeLang(targetLang, isSource = false)
 
         val results = ArrayList<String>(texts.size)
         var detected = sourceLang
 
-        // Chunk by 35 items to stay well below Edge payload limits
-        for (chunk in texts.chunked(35)) {
-            val urlBuilder = "https://api-edge.cognitive.microsofttranslator.com/translate"
-                .toHttpUrl()
-                .newBuilder()
-                .addQueryParameter("api-version", "3.0")
-                .addQueryParameter("to", toParam)
-            if (fromParam.isNotBlank()) {
-                urlBuilder.addQueryParameter("from", fromParam)
-            }
-
-            val payloadArr = JSONArray()
-            for (t in chunk) {
-                payloadArr.put(JSONObject().put("Text", t))
-            }
-
-            val req = Request.Builder()
-                .url(urlBuilder.build())
-                .header("Authorization", "Bearer $token")
-                .header("User-Agent", USER_AGENT)
-                .post(payloadArr.toString().toRequestBody(JSON_MEDIA))
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 401) {
-                    cachedEdgeToken = ""
-                    cachedEdgeTokenExpireMs = 0L
-                }
-                if (!resp.isSuccessful) {
-                    throw IOException("Edge Translate HTTP ${resp.code}")
-                }
-                val raw = resp.body?.string().orEmpty()
-                val parsed = parseEdgeResponseJson(raw, chunk.size)
-                results.addAll(parsed.first)
-                if (parsed.second.isNotBlank()) {
-                    detected = parsed.second
-                }
+        // Chunk by both item count and total characters to stay well below Edge payload limits
+        for (chunk in chunkByCountAndChars(texts, maxItems = 35, maxChars = 4500)) {
+            val (chunkTrans, chunkDetected) = executeEdgeChunkWithAuthRetry(chunk, fromParam, toParam)
+            results.addAll(chunkTrans)
+            if (chunkDetected.isNotBlank()) {
+                detected = chunkDetected
             }
         }
 
@@ -187,6 +155,57 @@ object FreeWebTranslator {
             detectedLang = detected,
             providerLabel = "Microsoft Edge",
         )
+    }
+
+    private fun executeEdgeChunkWithAuthRetry(
+        chunk: List<String>,
+        fromParam: String,
+        toParam: String,
+    ): Pair<List<String>, String> {
+        val urlBuilder = "https://api-edge.cognitive.microsofttranslator.com/translate"
+            .toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("api-version", "3.0")
+            .addQueryParameter("to", toParam)
+        if (fromParam.isNotBlank()) {
+            urlBuilder.addQueryParameter("from", fromParam)
+        }
+        val url = urlBuilder.build()
+
+        val payloadArr = JSONArray()
+        for (t in chunk) {
+            payloadArr.put(JSONObject().put("Text", t))
+        }
+        val bodyStr = payloadArr.toString()
+
+        var attempt = 0
+        while (true) {
+            val token = fetchEdgeToken()
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", USER_AGENT)
+                .post(bodyStr.toRequestBody(JSON_MEDIA))
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 401 && attempt == 0) {
+                    cachedEdgeToken = ""
+                    cachedEdgeTokenExpireMs = 0L
+                    attempt++
+                    return@use
+                }
+                if (resp.code == 401) {
+                    cachedEdgeToken = ""
+                    cachedEdgeTokenExpireMs = 0L
+                }
+                if (!resp.isSuccessful) {
+                    throw IOException("Edge Translate HTTP ${resp.code}")
+                }
+                val raw = resp.body?.string().orEmpty()
+                return parseEdgeResponseJson(raw, chunk.size)
+            }
+        }
     }
 
     internal fun parseEdgeResponseJson(raw: String, expectedCount: Int): Pair<List<String>, String> {
@@ -250,10 +269,11 @@ object FreeWebTranslator {
         sourceLang: String,
         targetLang: String,
     ): FreeBatchOutput {
-        // Join with an unmistakable numeric anchor marker that Google GTX preserves across lines
+        // Join with an unmistakable numeric anchor marker that Google GTX preserves across lines;
+        // cap both item count and total chars so GET query length never overflows (HTTP 414).
         val results = ArrayList<String>(texts.size)
         var detected = sourceLang
-        for (chunk in texts.chunked(20)) {
+        for (chunk in chunkByCountAndChars(texts, maxItems = 15, maxChars = 1200)) {
             val joined = chunk.mapIndexed { idx, s -> "[$idx] ${s.replace('\n', ' ')}" }.joinToString("\n")
             val single = translateViaGoogleSingle(joined, sourceLang, targetLang)
             detected = single.detectedLang
@@ -265,6 +285,34 @@ object FreeWebTranslator {
             detectedLang = detected,
             providerLabel = "Google 翻译",
         )
+    }
+
+    internal fun chunkByCountAndChars(
+        texts: List<String>,
+        maxItems: Int,
+        maxChars: Int,
+    ): List<List<String>> {
+        if (texts.isEmpty()) return emptyList()
+        val safeMaxItems = maxItems.coerceAtLeast(1)
+        val safeMaxChars = maxChars.coerceAtLeast(100)
+        val chunks = ArrayList<List<String>>()
+        var current = ArrayList<String>()
+        var currentChars = 0
+
+        for (item in texts) {
+            val itemCost = item.length + 8
+            if (current.isNotEmpty() && (current.size >= safeMaxItems || currentChars + itemCost > safeMaxChars)) {
+                chunks.add(current)
+                current = ArrayList()
+                currentChars = 0
+            }
+            current.add(item)
+            currentChars += itemCost
+        }
+        if (current.isNotEmpty()) {
+            chunks.add(current)
+        }
+        return chunks
     }
 
     internal fun parseGoogleGtxJson(raw: String): Pair<String, String> {
@@ -282,7 +330,7 @@ object FreeWebTranslator {
 
     internal fun unpackIndexedBatchLines(joinedTranslated: String, originals: List<String>): List<String> {
         if (originals.size == 1) {
-            return listOf(joinedTranslated.replace(Regex("^\\[0]\\s*"), "").trim())
+            return listOf(joinedTranslated.replace(Regex("^\\s*[\\[【]0[\\]】]\\s*"), "").trim())
         }
         val map = HashMap<Int, StringBuilder>()
         var currentIdx = -1
@@ -290,9 +338,12 @@ object FreeWebTranslator {
         for (line in joinedTranslated.lines()) {
             val m = lineRegex.matchEntire(line)
             if (m != null) {
-                currentIdx = m.groupValues[1].toIntOrNull() ?: -1
-                if (currentIdx >= 0) {
+                val parsedIdx = m.groupValues[1].toIntOrNull() ?: -1
+                if (parsedIdx in originals.indices) {
+                    currentIdx = parsedIdx
                     map.getOrPut(currentIdx) { StringBuilder() }.append(m.groupValues[2].trim())
+                } else {
+                    currentIdx = -1
                 }
             } else if (currentIdx >= 0 && line.isNotBlank()) {
                 val sb = map.getOrPut(currentIdx) { StringBuilder() }
@@ -300,15 +351,40 @@ object FreeWebTranslator {
                 sb.append(line.trim())
             }
         }
-        if (map.size == originals.size) {
-            return originals.indices.map { idx -> map[idx]?.toString()?.trim().orEmpty() }
+
+        // If some indices got merged onto the same line (e.g. "[0] foo [1] bar"), recover them via marker scanning
+        if (map.size < originals.size) {
+            val inlineMarker = Regex("[\\[【](\\d+)[\\]】]\\s*")
+            val matches = inlineMarker.findAll(joinedTranslated).filter {
+                (it.groupValues[1].toIntOrNull() ?: -1) in originals.indices
+            }.toList()
+            if (matches.size > map.size) {
+                map.clear()
+                for (i in matches.indices) {
+                    val idx = matches[i].groupValues[1].toInt()
+                    val start = matches[i].range.last + 1
+                    val end = if (i + 1 < matches.size) matches[i + 1].range.first else joinedTranslated.length
+                    val segment = joinedTranslated.substring(start, end).trim()
+                    if (segment.isNotEmpty()) {
+                        map.getOrPut(idx) { StringBuilder() }.append(segment)
+                    }
+                }
+            }
         }
-        // Fallback: plain line split
+
+        // Keep every matched index aligned without shifting subsequent entries if one index was omitted
+        if (map.isNotEmpty()) {
+            return originals.indices.map { idx ->
+                map[idx]?.toString()?.trim().orEmpty()
+            }
+        }
+
+        // Fallback only when no indexed markers exist at all: plain line split
         val plainLines = joinedTranslated.lines().map {
             it.replace(Regex("^\\s*[\\[【]\\d+[\\]】]\\s*"), "").trim()
         }.filter { it.isNotEmpty() }
         return originals.indices.map { idx ->
-            plainLines.getOrNull(idx) ?: originals[idx]
+            plainLines.getOrNull(idx).orEmpty()
         }
     }
 
