@@ -1457,6 +1457,7 @@ object TranslateOverlayHost {
 
         var rootScreenX by remember { mutableIntStateOf(0) }
         var rootScreenY by remember { mutableIntStateOf(0) }
+        var rootHeightPx by remember { mutableIntStateOf(0) }
 
         Box(
             modifier = Modifier
@@ -1466,6 +1467,7 @@ object TranslateOverlayHost {
                     val pos = coords.positionOnScreen()
                     rootScreenX = pos.x.roundToInt()
                     rootScreenY = pos.y.roundToInt()
+                    rootHeightPx = coords.size.height
                 }
                 .pointerInput(selectedBlock) {
                     detectTapGestures {
@@ -1479,7 +1481,7 @@ object TranslateOverlayHost {
             //    - Follow original text size (Android 11+ extraRenderingInfo.textSizeInPx / OCR line height)
             //    - Dynamically shrink font via TextMeasurer to fit available width & height without squeezing/truncating
             //    - Respect both right-hand and below neighbor boundaries so adjacent bubbles never collide
-            val bubbleAlpha = if (peekOriginal) 0.08f else 0.96f
+            val bubbleAlpha = if (peekOriginal) 0.08f else 1f
             val displayBlocks = result.blocks
                 .filter { !it.translated.trim().equals(it.original.trim(), ignoreCase = true) }
                 .ifEmpty { result.blocks }
@@ -1607,14 +1609,24 @@ object TranslateOverlayHost {
 
                 val padHDp = if (fittedSp < 11f) 3.5.dp else 6.dp
                 val padVDp = if (fittedSp < 11f) 1.5.dp else 2.5.dp
+                // Shift the bubble up-left by its own padding so translated glyphs start exactly where the
+                // original glyphs start, instead of being indented and vertically centered away from them.
+                val padHPx = with(density) { padHDp.roundToPx() }
+                val padVPx = with(density) { padVDp.roundToPx() }
+                val bubbleLeftPx = (localLeftPx - padHPx).coerceAtLeast(0)
+                val bubbleTopPx = (localTopPx - padVPx).coerceAtLeast(0)
+                val extraLeftPx = localLeftPx - bubbleLeftPx
+                val extraTopPx = localTopPx - bubbleTopPx
                 val minWidthDp = with(density) {
-                    blk.bounds.width().coerceAtMost(availableWidthPx).toDp().coerceAtLeast(32.dp)
+                    (blk.bounds.width().coerceAtMost(availableWidthPx) + extraLeftPx).toDp().coerceAtLeast(32.dp)
                 }
-                val maxWidthDp = with(density) { availableWidthPx.toDp().coerceAtLeast(minWidthDp) }
-                val maxHeightDp = with(density) { maxBubbleHeightPx.toDp().coerceAtLeast(20.dp) }
+                val maxWidthDp = with(density) { (availableWidthPx + extraLeftPx).toDp().coerceAtLeast(minWidthDp) }
+                val maxHeightDp = with(density) { (maxBubbleHeightPx + extraTopPx).toDp().coerceAtLeast(20.dp) }
                 val minHeightDp = with(density) {
-                    blk.bounds.height().toDp().coerceIn(20.dp, 420.dp).coerceAtMost(maxHeightDp)
+                    (blk.bounds.height() + extraTopPx).toDp().coerceIn(20.dp, 420.dp).coerceAtMost(maxHeightDp)
                 }
+                // Multi-line paragraphs: pin translation to the first original line (top), not the box center
+                val isParagraphBlock = blk.bounds.height() >= rawOrigTextPx * 1.9f
                 val finalMaxLines = if (allowMultiLine) {
                     val vPadPx = with(density) { padVDp.roundToPx() }
                     val innerH = (maxBubbleHeightPx - vPadPx * 2).coerceAtLeast(16)
@@ -1626,21 +1638,21 @@ object TranslateOverlayHost {
 
                 Surface(
                     shape = RoundedCornerShape(7.dp),
-                    color = Color(0xFF0B1220).copy(alpha = bubbleAlpha),
+                    color = Color(0xFF0B1220),
                     border = BorderStroke(
                         width = 0.8.dp,
                         color = ext.accentCyan.copy(alpha = if (peekOriginal) 0.05f else 0.55f)
                     ),
                     shadowElevation = if (peekOriginal) 0.dp else 3.dp,
                     modifier = Modifier
-                        .offset { IntOffset(localLeftPx, localTopPx) }
+                        .offset { IntOffset(bubbleLeftPx, bubbleTopPx) }
                         .widthIn(min = minWidthDp, max = maxWidthDp)
                         .heightIn(min = minHeightDp, max = maxHeightDp)
                         .graphicsLayer { alpha = bubbleAlpha }
                         .clickable { onSelectBlock(blk) }
                 ) {
                     Box(
-                        contentAlignment = Alignment.CenterStart,
+                        contentAlignment = if (isParagraphBlock) Alignment.TopStart else Alignment.CenterStart,
                         modifier = Modifier.padding(horizontal = padHDp, vertical = padVDp)
                     ) {
                         Text(
@@ -1716,15 +1728,55 @@ object TranslateOverlayHost {
                 }
             }
 
-            // 3. Top Floating Control Pill Bar
+            // 3. Floating Control Pill Bar: auto-placed at top or bottom (whichever hides fewer translated
+            //    bubbles, e.g. avoids covering the app's toolbar title), and vertically draggable.
+            val viewH = if (rootHeightPx > 0) rootHeightPx else screenH
+            val pillTopMarginPx = with(density) { 38.dp.roundToPx() }
+            val pillBottomMarginPx = with(density) { 28.dp.roundToPx() }
+            val pillHeightPx = with(density) { 48.dp.roundToPx() }
+            val pillAtBottom = remember(result, rootScreenY, viewH) {
+                fun overlapArea(bandTop: Int, bandBottom: Int): Long = displayBlocks.sumOf { b ->
+                    val t = b.bounds.top - rootScreenY
+                    val bt = b.bounds.bottom - rootScreenY
+                    val h = (minOf(bt, bandBottom) - maxOf(t, bandTop)).coerceAtLeast(0)
+                    h.toLong() * b.bounds.width().toLong()
+                }
+                val topCost = overlapArea(pillTopMarginPx, pillTopMarginPx + pillHeightPx)
+                val bottomCost = overlapArea(viewH - pillBottomMarginPx - pillHeightPx, viewH - pillBottomMarginPx)
+                bottomCost < topCost
+            }
+            var pillDragY by remember(result) { mutableFloatStateOf(0f) }
+            val pillMinDrag = if (pillAtBottom) {
+                -(viewH - pillBottomMarginPx - pillHeightPx).toFloat()
+            } else {
+                -pillTopMarginPx.toFloat()
+            }
+            val pillMaxDrag = if (pillAtBottom) {
+                pillBottomMarginPx.toFloat()
+            } else {
+                (viewH - pillTopMarginPx - pillHeightPx).toFloat()
+            }
             HudGlassCard(
                 cornerRadius = 22.dp,
                 highlighted = true,
                 elevated = true,
                 alphaOverride = 0.96f,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 38.dp, start = 10.dp, end = 10.dp)
+                    .align(if (pillAtBottom) Alignment.BottomCenter else Alignment.TopCenter)
+                    .padding(
+                        top = if (pillAtBottom) 0.dp else 38.dp,
+                        bottom = if (pillAtBottom) 28.dp else 0.dp,
+                        start = 10.dp,
+                        end = 10.dp,
+                    )
+                    .offset { IntOffset(0, pillDragY.roundToInt()) }
+                    .pointerInput(pillAtBottom, viewH) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            pillDragY = (pillDragY + dragAmount.y)
+                                .coerceIn(pillMinDrag, pillMaxDrag.coerceAtLeast(pillMinDrag))
+                        }
+                    }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

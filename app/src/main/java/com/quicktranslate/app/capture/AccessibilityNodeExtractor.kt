@@ -7,6 +7,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.quicktranslate.app.model.CapturedTextBlock
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.sqrt
@@ -222,7 +223,7 @@ object AccessibilityNodeExtractor {
             addedDirect = true
         }
 
-        val childStartIdx = out.size
+        var childStartIdx = out.size
         for (i in 0 until childCount) {
             if (budget <= 0) break
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
@@ -238,6 +239,14 @@ object AccessibilityNodeExtractor {
                     out.removeAt(idx)
                 }
                 idx--
+            }
+            // Container nodes (editable WebView mail bodies, Compose/RN text containers) often expose the
+            // concatenated text of ALL descendants with a huge bounding box. Translating it renders one giant
+            // squeezed bubble far from the real text, so prefer the finely positioned descendant runs instead.
+            if (out.size > childStartIdx && isContainerOfRuns(directText, out.subList(childStartIdx, out.size))) {
+                out.removeAt(startIdx)
+                addedDirect = false
+                childStartIdx = startIdx
             }
         }
 
@@ -502,6 +511,46 @@ object AccessibilityNodeExtractor {
     private fun normalizeWhitespace(text: String): String =
         text.replace(Regex("\\s+"), " ").trim()
 
+    private fun compactKey(text: String): String =
+        text.filterNot { it.isWhitespace() }.lowercase(Locale.ROOT)
+
+    /**
+     * True when [containerText] is an aggregate of the given runs: it textually contains at least two of them,
+     * or a single one that covers most of it. Offscreen descendants are pruned, so coverage ratio alone
+     * is unreliable for long scrolled containers — hence the "≥ 2 contained runs" rule.
+     */
+    internal fun isContainerOfRuns(containerText: String, runs: List<RawNodeCapture>): Boolean {
+        val containerKey = compactKey(containerText)
+        if (containerKey.isEmpty()) return false
+        var containedCount = 0
+        var coveredLen = 0
+        for (r in runs) {
+            val k = compactKey(r.text)
+            if (k.length < 2 || k.length >= containerKey.length) continue
+            if (containerKey.contains(k)) {
+                containedCount++
+                coveredLen += k.length
+            }
+        }
+        return containedCount >= 2 || (containedCount == 1 && coveredLen >= containerKey.length * 0.7f)
+    }
+
+    /** Global pass: drops aggregate runs whose rect spatially encloses the runs whose text they repeat. */
+    internal fun removeContainerRuns(raw: List<RawNodeCapture>): List<RawNodeCapture> {
+        if (raw.size < 2) return raw
+        val tol = 6
+        return raw.filterIndexed { i, a ->
+            val inside = raw.filterIndexed { j, b ->
+                j != i &&
+                    b.bounds.left >= a.bounds.left - tol &&
+                    b.bounds.top >= a.bounds.top - tol &&
+                    b.bounds.right <= a.bounds.right + tol &&
+                    b.bounds.bottom <= a.bounds.bottom + tol
+            }
+            inside.isEmpty() || !isContainerOfRuns(a.text, inside)
+        }
+    }
+
     internal fun deduplicateAndOrderRaw(
         raw: List<RawNodeCapture>,
         density: Float,
@@ -510,7 +559,7 @@ object AccessibilityNodeExtractor {
 
         // Sort top-to-bottom (row quantized by ~18dp), then left-to-right
         val rowBandPx = (18f * density.coerceAtLeast(1f)).toInt().coerceAtLeast(16)
-        val sorted = raw.sortedWith(
+        val sorted = removeContainerRuns(raw).sortedWith(
             compareBy<RawNodeCapture> { it.bounds.top / rowBandPx }
                 .thenBy { it.bounds.left }
                 .thenByDescending { it.text.length }

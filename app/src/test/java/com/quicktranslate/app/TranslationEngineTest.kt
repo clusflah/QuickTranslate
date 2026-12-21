@@ -240,6 +240,39 @@ class TranslationEngineTest {
     }
 
     @Test
+    fun nodeExtractor_dropsAggregateContainerRepeatingChildParagraphs() {
+        fun run(text: String, l: Int, t: Int, r: Int, b: Int) = AccessibilityNodeExtractor.RawNodeCapture(
+            text = text,
+            bounds = AccessibilityNodeExtractor.BoxRect(l, t, r, b),
+            textSizePx = 42f,
+        )
+        // Mail body container exposes full text (incl. offscreen paragraphs) with a huge rect
+        val container = run(
+            "December 15, 2026 Oracle Critical Security Patch Update for December 2026 Dear Oracle Customer, " +
+                "Oracle Critical Security Patch Update (CSPU) for December 2026 was released on December 15, 2026. " +
+                "Customers using Oracle-managed cloud services will continue to receive security updates.",
+            60, 330, 1180, 2500,
+        )
+        val title = run("December 15, 2026 Oracle Critical Security Patch Update for December 2026", 140, 370, 1100, 590)
+        val dear = run("Dear Oracle Customer,", 140, 700, 720, 770)
+        val para = run("Oracle Critical Security Patch Update (CSPU) for December 2026 was released on December 15, 2026.", 140, 860, 1100, 1080)
+        val kept = AccessibilityNodeExtractor.removeContainerRuns(listOf(container, title, dear, para))
+        assertEquals(listOf(title, dear, para), kept)
+
+        // A paragraph containing a single short link child must be kept
+        val paragraph = run("Read our privacy policy before continuing with the setup", 40, 100, 1000, 220)
+        val link = run("privacy policy", 300, 100, 560, 160)
+        assertTrue(
+            AccessibilityNodeExtractor.removeContainerRuns(listOf(paragraph, link)).contains(paragraph)
+        )
+
+        // Identical texts are left to the regular dedupe (never both dropped)
+        val a = run("Settings", 0, 0, 300, 80)
+        val b = run("Settings", 0, 0, 300, 80)
+        assertEquals(2, AccessibilityNodeExtractor.removeContainerRuns(listOf(a, b)).size)
+    }
+
+    @Test
     fun freeWebTranslator_chunksByCharsAndPreservesIndexAlignmentWhenLineMissing() {
         val chunks = FreeWebTranslator.chunkByCountAndChars(
             texts = listOf("a".repeat(600), "b".repeat(600), "c".repeat(600)),
